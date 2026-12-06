@@ -1,4 +1,12 @@
 import { AgentTicket } from "@/types/workspace";
+import type {
+  ControlCenterAlertsResponse,
+  ControlCenterDelegationMember,
+  ControlCenterEventsQuery,
+  ControlCenterEventsResponse,
+  ControlCenterRetentionPolicy,
+  ControlCenterTeamMember,
+} from "@/types/controlCenter";
 
 export interface ApiResponse<T = any> {
   success: boolean;
@@ -376,7 +384,7 @@ export const agentApi = {
 
   getTicketDetails: async (workspaceId: string, ticketId: string) => {
     const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}`);
-    return res.data;
+    return res.ticket || res.data?.ticket || res.data || res;
   },
 
   createTicket: async (
@@ -396,15 +404,15 @@ export const agentApi = {
       method: 'POST',
       body: JSON.stringify(data),
     });
-    return res.data;
+    return res.ticket || res.data?.ticket || res.data || res;
   },
 
   updateTicketStatus: async (workspaceId: string, ticketId: string, status: string) => {
-    const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}/status`, {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     });
-    return res.data;
+    return res.ticket || res.data?.ticket || res.data || res;
   },
 
   shareTicket: async (
@@ -431,20 +439,113 @@ export const agentApi = {
     return res.data;
   },
 
-  getConversations: async (workspaceId: string) => {
-    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations`);
+  getConversations: async (
+    workspaceId: string,
+    scope?: 'default' | 'mine' | 'shared' | 'unassigned',
+    options?: { search?: string; limit?: number; offset?: number }
+  ) => {
+    const params = new URLSearchParams();
+    if (scope && scope !== 'default') params.set('scope', scope);
+    if (options?.search && options.search.trim()) params.set('search', options.search.trim());
+    if (options?.limit) params.set('limit', String(options.limit));
+    if (typeof options?.offset === 'number') params.set('offset', String(options.offset));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations${qs}`);
     return res.conversations || res.data?.conversations || (Array.isArray(res.data) ? res.data : []);
   },
 
-  getConversationDetails: async (workspaceId: string, conversationId: string) => {
-    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}`);
+  rebalanceConversations: async (workspaceId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/rebalance`, {
+      method: 'POST',
+    });
+    return res.data || res;
+  },
+
+  updateConversationStatus: async (
+    workspaceId: string,
+    conversationId: string,
+    status: 'ACTIVE' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED'
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    return res.conversation || res.data?.conversation || res;
+  },
+
+  reassignConversation: async (
+    workspaceId: string,
+    conversationId: string,
+    data: { newAgentId: string | null; reason?: string }
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/reassign`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return res.conversation || res.data?.conversation || res;
+  },
+
+  getConversationAssignments: async (workspaceId: string, conversationId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/assignments`);
+    return res.assignments || res.data?.assignments || [];
+  },
+
+  listConversationShares: async (workspaceId: string, conversationId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/shares`);
+    return res.shares || res.data?.shares || [];
+  },
+
+  shareConversation: async (
+    workspaceId: string,
+    conversationId: string,
+    data: { targetAgentId: string; accessLevel: 'READ_ONLY' | 'CONTRIBUTE'; expiresAt?: string | null }
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/share`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return res.share || res.data?.share || res;
+  },
+
+  revokeConversationShare: async (workspaceId: string, conversationId: string, agentId: string) => {
+    return apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/share/${agentId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  requestConversationAssistance: async (
+    workspaceId: string,
+    conversationId: string,
+    data: { message?: string }
+  ) => {
+    return apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/assistance`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  getConversationDetails: async (
+    workspaceId: string,
+    conversationId: string,
+    options?: { limit?: number; beforeId?: string }
+  ) => {
+    const params = new URLSearchParams();
+    if (options?.limit) params.set('limit', String(options.limit));
+    if (options?.beforeId) params.set('beforeId', options.beforeId);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}${qs}`);
     return res.conversation || res.data?.conversation || res.data;
   },
 
   sendMessage: async (
     workspaceId: string,
     conversationId: string,
-    data: { content: string; isInternalNote?: boolean }
+    data: {
+      content: string;
+      isInternalNote?: boolean;
+      attachments?: Array<{ name: string; type: string; size?: number; dataBase64: string }>;
+      replyTo?: { id: string; senderName: string; preview: string } | null;
+    }
   ) => {
     const res = await apiRequest(
       `/workspaces/${workspaceId}/agent/conversations/${conversationId}/messages`,
@@ -453,7 +554,14 @@ export const agentApi = {
         body: JSON.stringify(data),
       }
     );
-    return res.data;
+    return res.message || res.data?.message || res.data || res;
+  },
+
+  sendTyping: async (workspaceId: string, conversationId: string, isTyping: boolean) => {
+    return apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/typing`, {
+      method: 'POST',
+      body: JSON.stringify({ isTyping }),
+    });
   },
 
   createConversation: async (
@@ -497,7 +605,7 @@ export const agentApi = {
   linkConversationTicket: async (
     workspaceId: string,
     conversationId: string,
-    data: { title?: string; priority?: string; category?: string; ticketId?: string }
+    data: { title?: string; description?: string; priority?: string; category?: string; ticketId?: string; assignedAgentId?: string | null }
   ) => {
     const res = await apiRequest(
       `/workspaces/${workspaceId}/agent/conversations/${conversationId}/ticket`,
@@ -506,7 +614,7 @@ export const agentApi = {
         body: JSON.stringify(data),
       }
     );
-    return res.data;
+    return res.ticket || res.data || res;
   },
 
   getProfile: async (workspaceId: string) => {
@@ -518,6 +626,7 @@ export const agentApi = {
     workspaceId: string,
     data: {
       availability?: 'AVAILABLE' | 'BUSY' | 'DND';
+      autoAssignmentEnabled?: boolean;
       maxCapacity?: number;
       phone?: string;
       title?: string;
@@ -571,6 +680,68 @@ export const agentApi = {
     });
     return res.data || res;
   },
+
+  getBadges: async (workspaceId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/badges`);
+    return res.badges || res.data?.badges || null;
+  },
+
+  getNotifications: async (
+    workspaceId: string,
+    params?: { unreadOnly?: boolean; limit?: number; beforeCreatedAt?: string; sinceCreatedAt?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.unreadOnly) qs.set('unreadOnly', 'true');
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.beforeCreatedAt) qs.set('beforeCreatedAt', params.beforeCreatedAt);
+    if (params?.sinceCreatedAt) qs.set('sinceCreatedAt', params.sinceCreatedAt);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/notifications${suffix}`);
+    const payload = res.data || res;
+    return {
+      notifications: payload.notifications || [],
+      unreadCount: Number(payload.unreadCount || 0),
+      hasMore: Boolean(payload.hasMore),
+    };
+  },
+
+  markNotificationRead: async (workspaceId: string, notificationId: string) => {
+    const res = await apiRequest(
+      `/workspaces/${workspaceId}/agent/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: 'POST' }
+    );
+    return res.data || res;
+  },
+
+  markAllNotificationsRead: async (workspaceId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/notifications/read-all`, {
+      method: 'POST',
+    });
+    return res.data || res;
+  },
+
+  markConversationRead: async (
+    workspaceId: string,
+    conversationId: string,
+    lastReadMessageId?: string | null
+  ) => {
+    const res = await apiRequest(
+      `/workspaces/${workspaceId}/agent/conversations/${encodeURIComponent(conversationId)}/read`,
+      {
+        method: 'POST',
+        body: JSON.stringify(lastReadMessageId ? { lastReadMessageId } : {}),
+      }
+    );
+    return res.data || res;
+  },
+
+  markConversationUnread: async (workspaceId: string, conversationId: string) => {
+    const res = await apiRequest(
+      `/workspaces/${workspaceId}/agent/conversations/${encodeURIComponent(conversationId)}/unread`,
+      { method: 'POST' }
+    );
+    return res.data || res;
+  },
 };
 
 // Auth API service
@@ -599,6 +770,113 @@ export const commercialApi = {
       receipts: res.receipts ?? res.data?.receipts ?? [],
       intents: res.intents ?? res.data?.intents ?? [],
     };
+  },
+};
+
+export const controlCenterApi = {
+  getEvents: async (
+    workspaceId: string,
+    query: ControlCenterEventsQuery = {}
+  ): Promise<ControlCenterEventsResponse> => {
+    const params = new URLSearchParams();
+    Object.entries(query).forEach(([key, val]) => {
+      if (val !== undefined && val !== null && String(val).trim() !== "") {
+        params.set(key, String(val));
+      }
+    });
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    const res = await apiRequest(`/workspaces/${workspaceId}/control-center/events${qs}`);
+    const payload = res.data || res;
+    return {
+      events: payload.events || [],
+      hasMore: Boolean(payload.hasMore),
+      nextCursorCommitSeq: payload.nextCursorCommitSeq || null,
+      snapshotLatestCommitSeq: String(payload.snapshotLatestCommitSeq || "0"),
+      minAvailableCommitSeq: String(payload.minAvailableCommitSeq || "0"),
+    };
+  },
+
+  getTeamStatus: async (workspaceId: string): Promise<ControlCenterTeamMember[]> => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/control-center/team-status`);
+    return res.members || res.data?.members || [];
+  },
+
+  getAlerts: async (
+    workspaceId: string,
+    { limit = 40, includeAcknowledged = false }: { limit?: number; includeAcknowledged?: boolean } = {}
+  ): Promise<ControlCenterAlertsResponse> => {
+    const params = new URLSearchParams({
+      limit: String(limit),
+      includeAcknowledged: includeAcknowledged ? "true" : "false",
+    });
+    const res = await apiRequest(`/workspaces/${workspaceId}/control-center/alerts?${params.toString()}`);
+    const payload = res.data || res;
+    return {
+      activeOperationalAlerts: payload.activeOperationalAlerts || {
+        unassignedConversationsCount: 0,
+        unassignedConversations: [],
+        pendingHelpRequestsCount: 0,
+        pendingHelpRequests: [],
+      },
+      historicalAlertEvents: payload.historicalAlertEvents || [],
+    };
+  },
+
+  acknowledgeAlert: async (workspaceId: string, auditLogId: string, note?: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/control-center/alerts/${auditLogId}/acknowledge`, {
+      method: "POST",
+      body: JSON.stringify(note && note.trim() ? { note: note.trim() } : {}),
+    });
+    return res.acknowledgement || res.data?.acknowledgement || res.data;
+  },
+
+  markSeen: async (workspaceId: string, upToCommitSeq?: string | null) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/control-center/mark-seen`, {
+      method: "POST",
+      body: JSON.stringify(upToCommitSeq ? { upToCommitSeq } : {}),
+    });
+    return res.badge || res.data?.badge || null;
+  },
+
+  getStreamUrl: (workspaceId: string, lastEventId?: string | null) => {
+    const base = `${API_BASE}/workspaces/${workspaceId}/control-center/stream`;
+    if (lastEventId !== undefined && lastEventId !== null && String(lastEventId).trim() !== "") {
+      return `${base}?lastEventId=${encodeURIComponent(String(lastEventId))}`;
+    }
+    return base;
+  },
+
+  getRetention: async (workspaceId: string): Promise<ControlCenterRetentionPolicy> => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/control-center/retention`);
+    return res.retention || res.data?.retention || { operationalDays: 365, sensitiveDays: 730 };
+  },
+
+  updateRetention: async (
+    workspaceId: string,
+    data: ControlCenterRetentionPolicy
+  ): Promise<ControlCenterRetentionPolicy> => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/control-center/retention`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    });
+    return res.retention || res.data?.retention || data;
+  },
+
+  getDelegations: async (workspaceId: string): Promise<ControlCenterDelegationMember[]> => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/permissions/delegations`);
+    return res.members || res.data?.members || [];
+  },
+
+  updateMemberDelegation: async (
+    workspaceId: string,
+    targetUserId: string,
+    viewTeamActivity: boolean
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/members/${targetUserId}/permissions`, {
+      method: "PUT",
+      body: JSON.stringify({ viewTeamActivity }),
+    });
+    return res.member || res.data?.member || res.data;
   },
 };
 

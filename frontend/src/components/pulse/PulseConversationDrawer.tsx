@@ -16,15 +16,21 @@ import {
   UserCheck,
   Search,
   RefreshCw,
+  CornerUpLeft,
+  MessageSquare,
 } from 'lucide-react';
-import { AgentConversationItem } from '@/types/workspace';
+import { AgentConversationItem, ConversationReplyTo } from '@/types/workspace';
 import { StatusPill } from '@/components/workspace/design-system';
 
 interface PulseConversationDrawerProps {
   conversation: AgentConversationItem | null;
   isOpen: boolean;
   onClose: () => void;
-  onSendMessage: (text: string, isInternalNote: boolean) => Promise<boolean | void>;
+  onSendMessage: (
+    text: string,
+    isInternalNote: boolean,
+    extra?: { replyTo?: ConversationReplyTo | null }
+  ) => Promise<boolean | void>;
   sendingMessage: boolean;
   loadingThread?: boolean;
   feedback?: { type: 'success' | 'error'; text: string } | null;
@@ -37,6 +43,9 @@ interface PulseConversationDrawerProps {
     shortcut?: string;
   }>;
   onOpenLinkTicketModal?: () => void;
+  onSwitchToClassic?: (conversationId: string) => void;
+  customerTyping?: boolean;
+  onTypingChange?: (isTyping: boolean) => void;
 }
 
 export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = ({
@@ -50,6 +59,9 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
   onDismissFeedback,
   cannedResponses = [],
   onOpenLinkTicketModal,
+  onSwitchToClassic,
+  customerTyping = false,
+  onTypingChange,
 }) => {
   const [replyText, setReplyText] = useState('');
   const [isInternalNote, setIsInternalNote] = useState(false);
@@ -57,7 +69,12 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
   const [cannedModalOpen, setCannedModalOpen] = useState(false);
   const [cannedSearch, setCannedSearch] = useState('');
   const [cannedCategory, setCannedCategory] = useState('ALL');
+  const [replyTo, setReplyTo] = useState<ConversationReplyTo | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setReplyTo(null);
+  }, [conversation?.id]);
 
   useEffect(() => {
     if (isOpen) {
@@ -142,9 +159,11 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
     e.preventDefault();
     if (!replyText.trim() || sendingMessage) return;
     const textToSend = replyText.trim();
-    const result = await onSendMessage(textToSend, isInternalNote);
+    onTypingChange?.(false);
+    const result = await onSendMessage(textToSend, isInternalNote, { replyTo });
     if (result !== false) {
       setReplyText('');
+      setReplyTo(null);
     }
   };
 
@@ -208,6 +227,18 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
 
         <div className="flex items-center gap-1.5 shrink-0">
           <StatusPill status={conversation.status} size="sm" />
+
+          {onSwitchToClassic && (
+            <button
+              type="button"
+              onClick={() => onSwitchToClassic(conversation.id)}
+              className="h-8 px-2 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer border bg-white text-[#0D1B3D] border-[#E5E4DF] hover:bg-[#F4F3EF]"
+              title="Ouvrir cette conversation dans la vue Messagerie complète"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Messagerie</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -362,7 +393,7 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
             return (
               <div
                 key={m.id}
-                className={`flex flex-col ${isCustomer ? 'items-start' : 'items-end'}`}
+                className={`group flex flex-col ${isCustomer ? 'items-start' : 'items-end'}`}
               >
                 <div className="flex items-center gap-1.5 mb-1 text-[11px] text-slate-400 px-1">
                   {isAi && <Bot className="w-3 h-3 text-slate-500" />}
@@ -374,6 +405,21 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
                       minute: '2-digit',
                     })}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReplyTo({
+                        id: m.id,
+                        senderName: m.senderName || (isCustomer ? 'Client' : 'Agent SAV'),
+                        preview: m.content || 'Pièce jointe',
+                      })
+                    }
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-black/5 text-slate-400 hover:text-[#0D1B3D] cursor-pointer"
+                    title="Répondre à ce message"
+                    aria-label="Répondre à ce message"
+                  >
+                    <CornerUpLeft className="w-3 h-3" />
+                  </button>
                 </div>
 
                 <div
@@ -385,6 +431,18 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
                       : 'bg-[#0D1B3D] text-white rounded-br-sm'
                   }`}
                 >
+                  {m.replyTo && (
+                    <div
+                      className={`mb-1.5 px-2 py-1 rounded-lg border-l-2 text-[11px] ${
+                        isCustomer || isAi
+                          ? 'bg-[#FAFAF8] border-[#0D1B3D] text-slate-700'
+                          : 'bg-white/10 border-white/60 text-white/90'
+                      }`}
+                    >
+                      <p className="font-semibold truncate">{m.replyTo.senderName}</p>
+                      <p className="truncate opacity-80">{m.replyTo.preview}</p>
+                    </div>
+                  )}
                   {m.content && <p className="whitespace-pre-line break-words">{m.content}</p>}
                   {Array.isArray((m as any).attachments) && (m as any).attachments.length > 0 && (
                     <div className={`${m.content ? 'mt-2' : ''} space-y-2`}>
@@ -429,6 +487,18 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
         ) : (
           <div className="py-16 text-center text-xs text-slate-400">
             Aucun message consigné pour cette conversation.
+          </div>
+        )}
+        {customerTyping && (
+          <div className="flex items-start pt-1">
+            <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl rounded-bl-sm bg-white border border-[#E5E4DF] text-xs text-emerald-800">
+              <span className="inline-flex gap-0.5" aria-hidden="true">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.25s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.12s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+              </span>
+              <span className="font-medium">Le client écrit…</span>
+            </div>
           </div>
         )}
         <div ref={messagesEndRef} />
@@ -482,11 +552,35 @@ export const PulseConversationDrawer: React.FC<PulseConversationDrawerProps> = (
           </button>
         </div>
 
+        {replyTo && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] flex items-center justify-between gap-2 text-xs">
+            <div className="border-l-2 border-l-[#0D1B3D] pl-2 min-w-0">
+              <p className="font-semibold text-[#0D1B3D] truncate">Répondre à {replyTo.senderName}</p>
+              <p className="text-[11px] text-slate-500 truncate">{replyTo.preview}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReplyTo(null)}
+              className="p-0.5 text-slate-400 hover:text-[#0D1B3D] cursor-pointer"
+              aria-label="Annuler la réponse ciblée"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <div className="relative">
           <input
             type="text"
             value={replyText}
-            onChange={(e) => setReplyText(e.target.value)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setReplyText(v);
+              if (!isInternalNote) {
+                onTypingChange?.(Boolean(v.trim()));
+              }
+            }}
+            onBlur={() => onTypingChange?.(false)}
             placeholder={
               isInternalNote
                 ? "Ajouter une note confidentielle pour l'équipe…"

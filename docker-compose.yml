@@ -55,6 +55,8 @@ services:
       - SESSION_MAX_AGE_DAYS=${SESSION_MAX_AGE_DAYS:-7}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - EMAIL_FROM=${EMAIL_FROM:-Zalisk <noreply@backup-sev.online>}
       - ZAVUDEV_API_KEY=${ZAVUDEV_API_KEY:-}
       - ZAVU_FROM_EMAIL=${ZAVU_FROM_EMAIL:-zadesk@backup-sev.online}
       - ZAVU_SENDER_ID=${ZAVU_SENDER_ID:-kd7a0za0kdsrc381rvnfp3nszd8ds0c6}
@@ -99,6 +101,8 @@ services:
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost}
       - SESSION_SECRET=${SESSION_SECRET:-zadesk_session_secret_2026_congo}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - EMAIL_FROM=${EMAIL_FROM:-Zalisk <noreply@backup-sev.online>}
       - ZAVUDEV_API_KEY=${ZAVUDEV_API_KEY:-}
       - ZAVU_FROM_EMAIL=${ZAVU_FROM_EMAIL:-zadesk@backup-sev.online}
       - ZAVU_SENDER_ID=${ZAVU_SENDER_ID:-kd7a0za0kdsrc381rvnfp3nszd8ds0c6}

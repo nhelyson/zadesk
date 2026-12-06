@@ -70,10 +70,26 @@ export function getLatestConversationMessage(conv: AgentConversationItem): {
   return latest;
 }
 
+function stripInlineMarkers(raw: string): string {
+  return raw
+    .replace(/\n?<!--ZALISK_ATTACHMENTS:[\s\S]*?-->\s*/g, '')
+    .replace(/\n?<!--ZALISK_REPLY:[\s\S]*?-->\s*/g, '')
+    .trim();
+}
+
 export function getConversationPreview(conv: AgentConversationItem): string {
-  if (conv.lastMessage && conv.lastMessage.trim()) return conv.lastMessage.trim();
-  const latest = getLatestConversationMessage(conv);
-  if (latest?.content && latest.content.trim()) return latest.content.trim();
+  if (conv.lastMessage && conv.lastMessage.trim()) {
+    const cleaned = stripInlineMarkers(conv.lastMessage);
+    if (cleaned) return cleaned;
+  }
+  const latest = getLatestConversationMessage(conv) as any;
+  if (latest?.content && latest.content.trim()) {
+    const cleaned = stripInlineMarkers(latest.content);
+    if (cleaned) return cleaned;
+  }
+  if (Array.isArray(latest?.attachments) && latest.attachments.length > 0) {
+    return latest.attachments.some((a: any) => a.isImage) ? '📷 Photo' : `📎 ${latest.attachments.length} pièce(s) jointe(s)`;
+  }
   return '';
 }
 
@@ -143,6 +159,19 @@ export function markConversationAsReadInStore(
   };
 }
 
+export function markConversationAsUnreadInStore(
+  store: PulseReadStore,
+  conversationId: string
+): PulseReadStore {
+  return {
+    readAt: store.readAt,
+    unreadCounts: {
+      ...store.unreadCounts,
+      [conversationId]: Math.max(1, store.unreadCounts[conversationId] || 0),
+    },
+  };
+}
+
 export function incrementConversationUnreadInStore(
   store: PulseReadStore,
   conversationId: string
@@ -176,13 +205,21 @@ export function matchesConversationSearch(conv: AgentConversationItem, searchTer
   const q = searchTerm.trim().toLowerCase();
   if (!q) return true;
   const preview = getConversationPreview(conv).toLowerCase();
+  const hasTicketMatch =
+    Boolean(conv.ticket?.reference && conv.ticket.reference.toLowerCase().includes(q)) ||
+    (Array.isArray(conv.tickets) &&
+      conv.tickets.some((t) => (t.reference || '').toLowerCase().includes(q) || (t.title || '').toLowerCase().includes(q)));
+  const hasMessageMatch =
+    Array.isArray(conv.messages) &&
+    conv.messages.some((m) => stripInlineMarkers(m.content || '').toLowerCase().includes(q));
   return (
     conv.customerName.toLowerCase().includes(q) ||
     Boolean(conv.customerPhone && conv.customerPhone.toLowerCase().includes(q)) ||
     Boolean(conv.customerEmail && conv.customerEmail.toLowerCase().includes(q)) ||
     Boolean(conv.category && conv.category.toLowerCase().includes(q)) ||
-    Boolean(conv.ticket?.reference && conv.ticket.reference.toLowerCase().includes(q)) ||
-    preview.includes(q)
+    hasTicketMatch ||
+    preview.includes(q) ||
+    hasMessageMatch
   );
 }
 

@@ -45,6 +45,8 @@ import {
 import { requireAuth, requireWorkspaceRole } from "../middleware/requireAuth.js";
 import { checkNameRateLimiter, invitationRateLimiter } from "../middleware/rateLimiter.js";
 import agentRoutes from "./agentRoutes.js";
+import controlCenterRoutes from "./controlCenterRoutes.js";
+import * as controlCenterController from "../controllers/controlCenterController.js";
 import { queueManager } from "../queues/queueManager.js";
 
 const router = Router();
@@ -75,11 +77,31 @@ router.patch("/:workspaceId", requireWorkspaceRole(["OWNER", "ADMIN"]), updateWo
 // Operational Dashboard, Inboxes & Customer Records
 router.get("/:workspaceId/dashboard", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getDashboard);
 router.get("/:workspaceId/conversations", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getConversations);
-router.get("/:workspaceId/tickets", getTickets);
-router.get("/:workspaceId/customers", getCustomers);
+router.get("/:workspaceId/tickets", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getTickets);
+router.get("/:workspaceId/customers", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getCustomers);
 
 // Dedicated Agent Space Router (Dashboard, Assigned/Shared Tickets, Conversations, Profile)
 router.use("/:workspaceId/agent", agentRoutes);
+
+// Control Center Router (Supervision temps réel, alertes, équipe, rétention — VIEW_TEAM_ACTIVITY)
+router.use("/:workspaceId/control-center", controlCenterRoutes);
+
+// Délégation des permissions Centre de contrôle (strictement réservé au OWNER)
+router.get(
+  "/:workspaceId/permissions/delegations",
+  requireWorkspaceRole(["OWNER"]),
+  controlCenterController.listDelegations
+);
+router.put(
+  "/:workspaceId/members/:targetUserId/permissions",
+  requireWorkspaceRole(["OWNER"]),
+  controlCenterController.updateMemberDelegation
+);
+router.patch(
+  "/:workspaceId/members/:targetUserId/permissions",
+  requireWorkspaceRole(["OWNER"]),
+  controlCenterController.updateMemberDelegation
+);
 
 // Team Invitations
 router.get("/:workspaceId/invitations", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), listInvitations);
@@ -107,7 +129,7 @@ router.delete("/:workspaceId/establishments/:establishmentId", requireWorkspaceR
 router.get("/:workspaceId/agencies", getEstablishments);
 router.get("/:workspaceId/ai-config", getAiConfig);
 router.get("/:workspaceId/knowledge", getKnowledge);
-router.get("/:workspaceId/analytics", getAnalytics);
+router.get("/:workspaceId/analytics", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getAnalytics);
 
 // BullMQ Multi-tenant Queue Observability
 router.get("/:workspaceId/queues/metrics", requireWorkspaceRole(["OWNER", "ADMIN"]), async (req, res, next) => {

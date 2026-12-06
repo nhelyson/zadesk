@@ -33,6 +33,8 @@ export const loginSchema = z.object({
     .string({ required_error: "Le mot de passe est requis." })
     .min(1, "Le mot de passe est requis."),
   turnstileToken: z.string().optional(),
+  website: z.string().max(200).optional(),
+  formLoadedAt: z.number().finite().optional(),
 });
 
 export const verifyOtpSchema = z.object({

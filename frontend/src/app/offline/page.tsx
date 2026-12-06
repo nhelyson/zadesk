@@ -65,7 +65,7 @@ export default function OfflinePage() {
             Connexion interrompue
           </h1>
           <p className="text-slate-600 text-sm leading-relaxed">
-            Vous êtes actuellement en mode hors-ligne. Les fonctionnalités en direct de Zadesk (WhatsApp, IA et tickets) nécessitent une connexion Internet active.
+            Vous êtes actuellement en mode hors-ligne. Les fonctionnalités en direct de Zalisk (WhatsApp, IA et tickets) nécessitent une connexion Internet active.
           </p>
         </div>
 
@@ -102,7 +102,7 @@ export default function OfflinePage() {
 
       {/* Footer */}
       <div className="text-xs text-slate-500 text-center">
-        © {new Date().getFullYear()} Zadesk. Tous droits réservés.
+        © {new Date().getFullYear()} Zalisk. Tous droits réservés.
       </div>
 
     </div>

@@ -13,6 +13,7 @@ import {
 import { sendWebPushToSubscriptions } from "../services/pushNotificationService.js";
 import { env } from "../config/env.js";
 import { logger } from "../utils/logger.js";
+import { triggerAuditRelayAsync } from "../services/activityAuditService.js";
 
 /**
  * Stratégie de backoff personnalisée pour BullMQ.
@@ -151,7 +152,14 @@ async function processAgentMessageAlertJob(job) {
 
   let targetUserIds = [];
   if (assignedAgentId) {
-    targetUserIds = [assignedAgentId];
+    const activeShares = await prisma.conversationShare.findMany({
+      where: {
+        conversationId,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      },
+      select: { agentId: true },
+    });
+    targetUserIds = [...new Set([assignedAgentId, ...activeShares.map((s) => s.agentId)])];
   } else {
     // Unassigned conversations are only visible to supervision roles in REST: never leak preview content to AGENTs
     const supervisorMembers = await prisma.membership.findMany({
@@ -170,17 +178,31 @@ async function processAgentMessageAlertJob(job) {
     return { success: true, recipients: 0 };
   }
 
+  // Toujours vérifier que les destinataires ont une adhésion ACTIVE (exclut suspendus / archivés)
+  const activeMemberships = await prisma.membership.findMany({
+    where: {
+      workspaceId,
+      userId: { in: targetUserIds },
+      status: "ACTIVE",
+    },
+    select: { userId: true },
+  });
+  const activeUserIds = activeMemberships.map((m) => m.userId);
+  if (activeUserIds.length === 0) {
+    return { success: true, recipients: 0 };
+  }
+
   const [users, profiles, allSubs] = await Promise.all([
     prisma.user.findMany({
-      where: { id: { in: targetUserIds } },
+      where: { id: { in: activeUserIds } },
       select: { id: true, email: true, firstName: true },
     }),
     prisma.agentProfile.findMany({
-      where: { workspaceId, userId: { in: targetUserIds } },
+      where: { workspaceId, userId: { in: activeUserIds } },
       select: { userId: true, notificationApp: true, notificationEmail: true },
     }),
     prisma.pushSubscription.findMany({
-      where: { workspaceId, recipientType: "AGENT", userId: { in: targetUserIds } },
+      where: { workspaceId, recipientType: "AGENT", userId: { in: activeUserIds } },
     }),
   ]);
 
@@ -243,6 +265,115 @@ async function processAgentMessageAlertJob(job) {
   return { success: true, totalPushSent, totalEmailsSent };
 }
 
+async function processConversationCollaborationAlertJob(job) {
+  const { workspaceId, conversationId, eventType, targetUserIds = [], actorName, customerName, reason } = job.data;
+
+  if (!workspaceId || !conversationId || !Array.isArray(targetUserIds) || targetUserIds.length === 0) {
+    return { success: true, recipients: 0 };
+  }
+
+  const [workspace, activeMemberships] = await Promise.all([
+    prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, name: true } }),
+    prisma.membership.findMany({
+      where: { workspaceId, userId: { in: targetUserIds }, status: "ACTIVE" },
+      select: { userId: true },
+    }),
+  ]);
+
+  if (!workspace || activeMemberships.length === 0) {
+    return { success: true, recipients: 0 };
+  }
+
+  const activeUserIds = activeMemberships.map((m) => m.userId);
+  const [users, profiles, allSubs] = await Promise.all([
+    prisma.user.findMany({
+      where: { id: { in: activeUserIds } },
+      select: { id: true, email: true, firstName: true },
+    }),
+    prisma.agentProfile.findMany({
+      where: { workspaceId, userId: { in: activeUserIds } },
+      select: { userId: true, notificationApp: true, notificationEmail: true },
+    }),
+    prisma.pushSubscription.findMany({
+      where: { workspaceId, recipientType: "AGENT", userId: { in: activeUserIds } },
+    }),
+  ]);
+
+  const profileMap = new Map(profiles.map((p) => [p.userId, p]));
+  const subsByUser = new Map();
+  for (const sub of allSubs) {
+    if (!subsByUser.has(sub.userId)) subsByUser.set(sub.userId, []);
+    subsByUser.get(sub.userId).push(sub);
+  }
+
+  let title = `${workspace.name} · Mise à jour conversation`;
+  let body = `Conversation avec ${customerName || "Client"}`;
+
+  if (eventType === "CONVERSATION_ASSIGNED") {
+    title = `Nouvelle conversation attribuée · ${customerName}`;
+    body = reason || "Une conversation client vous a été attribuée.";
+  } else if (eventType === "CONVERSATION_REASSIGNED") {
+    title = `Conversation réattribuée · ${customerName}`;
+    body = reason ? `${actorName} vous a réattribué ce dossier (${reason}).` : `${actorName} vous a réattribué ce dossier.`;
+  } else if (eventType === "CONVERSATION_SHARED") {
+    title = `Conversation partagée · ${customerName}`;
+    body = reason || `${actorName} a partagé cette conversation avec vous.`;
+  } else if (eventType === "HELP_REQUESTED") {
+    title = `Demande d'assistance · ${customerName}`;
+    body = reason ? `${actorName} demande de l'aide : « ${reason} »` : `${actorName} demande une intervention sur ce dossier.`;
+  } else if (eventType === "CONVERSATION_UNASSIGNED") {
+    title = `File d'attente SAV · ${customerName}`;
+    body = "Aucune disponibilité immédiate : conversation en attente d'attribution.";
+  }
+
+  const targetUrl = `/app/conversations?id=${conversationId}`;
+  const fullUrl = `${env.FRONTEND_URL}${targetUrl}`;
+
+  let totalPushSent = 0;
+  let totalEmailsSent = 0;
+
+  for (const u of users) {
+    const profile = profileMap.get(u.id);
+    const allowPush = profile ? profile.notificationApp !== false : true;
+    const allowEmail = profile ? profile.notificationEmail !== false : true;
+    const userSubs = subsByUser.get(u.id) || [];
+
+    let userPushSent = 0;
+    if (allowPush && userSubs.length > 0) {
+      const res = await sendWebPushToSubscriptions(userSubs, {
+        title,
+        body,
+        url: targetUrl,
+        tag: `zalisk-collab-${conversationId}-${eventType}`,
+        icon: "/icons/icon-192x192.png",
+      });
+      userPushSent = res.sent;
+      totalPushSent += res.sent;
+    }
+
+    if (userPushSent === 0 && allowEmail && u.email) {
+      const throttled = await checkAndSetEmailCooldown(
+        `zadesk:notif:collab:${u.id}:${conversationId}:${eventType}`,
+        300
+      );
+      if (!throttled) {
+        const emailRes = await sendNotificationAlertEmail({
+          to: u.email,
+          subject: `[${workspace.name}] ${title}`,
+          heading: `Bonjour ${u.firstName || "Conseiller"},`,
+          body,
+          ctaLabel: "Ouvrir la conversation dans Zalisk",
+          ctaUrl: fullUrl,
+          workspaceName: workspace.name,
+        });
+        if (emailRes?.success) totalEmailsSent += 1;
+      }
+    }
+  }
+
+  return { success: true, totalPushSent, totalEmailsSent };
+}
+
 /**
  * Processor for NOTIFICATIONS_QUEUE jobs.
  * Enforces strict multi-tenant boundary checks, idempotency, resilient state transitions,
@@ -254,6 +385,9 @@ export async function processNotificationJob(job) {
   }
   if (job?.name === NOTIFICATION_JOB_TYPES.AGENT_MESSAGE_ALERT) {
     return processAgentMessageAlertJob(job);
+  }
+  if (job?.name === NOTIFICATION_JOB_TYPES.CONVERSATION_COLLABORATION_ALERT) {
+    return processConversationCollaborationAlertJob(job);
   }
 
   const startTime = Date.now();
@@ -514,6 +648,8 @@ export async function processNotificationJob(job) {
       },
     });
 
+    triggerAuditRelayAsync(workspaceId);
+
     return {
       success: true,
       reason: "ACCEPTED_DURING_HTTP_CALL",
@@ -550,6 +686,8 @@ export async function processNotificationJob(job) {
       },
     },
   });
+
+  triggerAuditRelayAsync(workspaceId);
 
   const durationMs = Date.now() - startTime;
   logger.info(`[Worker:Notifications] Email d'invitation traité pour ${maskEmail(email)} en ${durationMs}ms`);

@@ -217,9 +217,9 @@ export const ProductShowcaseOptionA: React.FC = () => {
             ref={headlineRef}
             className="relative z-10 text-center select-none pb-6 sm:pb-8 lg:pb-2 will-change-transform"
           >
-            <h2 className="text-[clamp(2.4rem,5.6vw,5.75rem)] font-black tracking-[-0.045em] leading-[0.94] text-[#0D1B3D]">
+            <h2 className="text-[clamp(2.4rem,5.6vw,5.75rem)] font-black tracking-[-0.045em] leading-[0.94] text-[#0D1B3D] uppercase">
               Votre client écrit
-              <span className="block text-slate-400 font-semibold">
+              <span className="block text-slate-400 font-medium">
                 Votre équipe répond
               </span>
             </h2>
@@ -255,7 +255,7 @@ export const ProductShowcaseOptionA: React.FC = () => {
                     01 — Côté client
                   </span>
                   <p className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
-                    Zadesk
+                    Zalisk
                   </p>
                 </div>
 

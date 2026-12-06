@@ -14,11 +14,28 @@ export const AVAILABILITY_STATES = {
   DND: "DND",
 };
 
+export const PRESENCE_EXPIRATIONS_ZSET_KEY = "zadesk:presence:expirations";
+const SESSION_WORKSPACES_KEY_PREFIX = "zadesk:session:ws:";
+
+const CLAIM_EXPIRED_PRESENCE_LUA = `
+local candidates = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[2]))
+local claimed = {}
+for _, member in ipairs(candidates) do
+  local currentScore = redis.call('ZSCORE', KEYS[1], member)
+  if currentScore and tonumber(currentScore) <= tonumber(ARGV[1]) then
+    redis.call('ZREM', KEYS[1], member)
+    table.insert(claimed, member)
+    table.insert(claimed, tostring(currentScore))
+  end
+end
+return claimed
+`;
+
 export function getPresenceConfig(overrides = {}) {
   return {
     heartbeatIntervalSec:
       Number(overrides.heartbeatIntervalSec) || env.PRESENCE_HEARTBEAT_INTERVAL_SEC || 30,
-    ttlSec: Number(overrides.ttlSec) || env.PRESENCE_TTL_SEC || 75,
+    ttlSec: Number(overrides.ttlSec) || env.PRESENCE_TTL_SEC || 105,
     awayAfterSec: Number(overrides.awayAfterSec) || env.PRESENCE_AWAY_AFTER_SEC || 300,
   };
 }
@@ -37,9 +54,13 @@ export function normalizeAvailability(raw) {
 // Local in-memory store fallback when Redis is unavailable or in isolated unit tests
 // Structure: Map<instanceKey, { workspaceId, userId, sessionHash, instanceId, lastHeartbeatAt, lastActivityAt, expiresAt }>
 const memoryInstances = new Map();
+const memoryExpirations = new Map();
+const memorySessionWorkspaces = new Map();
 
 export function clearInMemoryPresence() {
   memoryInstances.clear();
+  memoryExpirations.clear();
+  memorySessionWorkspaces.clear();
 }
 
 export async function clearUserPresence({ workspaceId, userId }) {
@@ -48,6 +69,7 @@ export async function clearUserPresence({ workspaceId, userId }) {
       memoryInstances.delete(key);
     }
   }
+  memoryExpirations.delete(`${workspaceId}:${userId}`);
   if (isRedisReady()) {
     try {
       const redis = getRedisClient();
@@ -59,8 +81,13 @@ export async function clearUserPresence({ workspaceId, userId }) {
       } else {
         await redis.del(idxKey);
       }
+      await redis.zrem(PRESENCE_EXPIRATIONS_ZSET_KEY, `${workspaceId}:${userId}`);
     } catch {}
   }
+}
+
+export function hashSessionToken(val) {
+  return hashValue(val);
 }
 
 function hashValue(val) {
@@ -161,6 +188,10 @@ export async function recordHeartbeat({
     lastActivityAt: now - clampedIdleMs,
   };
 
+  const deadlineMs = now + (config.ttlSec + 5) * 1000;
+  const expirationMember = `${workspaceId}:${userId}`;
+  const sessWsKey = `${SESSION_WORKSPACES_KEY_PREFIX}${sessionHash}`;
+
   if (isRedisReady()) {
     try {
       const redis = getRedisClient();
@@ -173,6 +204,9 @@ export async function recordHeartbeat({
       pipeline.expire(userIdxKey, Math.max(config.ttlSec * 10, 3600));
       pipeline.sadd(sessIdxKey, instKey);
       pipeline.expire(sessIdxKey, Math.max(config.ttlSec * 10, 3600));
+      pipeline.sadd(sessWsKey, workspaceId);
+      pipeline.expire(sessWsKey, 8 * 24 * 3600);
+      pipeline.zadd(PRESENCE_EXPIRATIONS_ZSET_KEY, "GT", deadlineMs, expirationMember);
       await pipeline.exec();
     } catch {
       // Fallback transparently to memory below
@@ -183,6 +217,14 @@ export async function recordHeartbeat({
     ...payload,
     expiresAt: now + config.ttlSec * 1000,
   });
+  const prevMemExp = memoryExpirations.get(expirationMember) || 0;
+  if (deadlineMs > prevMemExp) {
+    memoryExpirations.set(expirationMember, deadlineMs);
+  }
+  if (!memorySessionWorkspaces.has(sessionHash)) {
+    memorySessionWorkspaces.set(sessionHash, new Set());
+  }
+  memorySessionWorkspaces.get(sessionHash).add(workspaceId);
 
   return getUserPresence({ workspaceId, userId, now, config });
 }
@@ -212,14 +254,20 @@ export async function leavePresence({ workspaceId, userId, sessionToken, tabId =
 /**
  * Revoke all presence instances bound to an auth session (on explicit logout).
  * Leaves other devices/sessions of the same user intact!
+ * Returns workspace contexts where this session was active.
  */
 export async function revokeSessionPresence(sessionToken) {
-  if (!sessionToken) return { removedCount: 0 };
+  if (!sessionToken) return { removedCount: 0, affectedWorkspaces: [] };
   const sessionHash = hashValue(sessionToken);
   let removedCount = 0;
+  const affectedMap = new Map();
 
   for (const [key, val] of memoryInstances.entries()) {
     if (val.sessionHash === sessionHash) {
+      affectedMap.set(`${val.workspaceId}:${val.userId}`, {
+        workspaceId: val.workspaceId,
+        userId: val.userId,
+      });
       memoryInstances.delete(key);
       removedCount += 1;
     }
@@ -231,6 +279,15 @@ export async function revokeSessionPresence(sessionToken) {
       const sessIdxKey = buildSessionIndexRedisKey(sessionHash);
       const keys = await redis.smembers(sessIdxKey);
       if (keys && keys.length > 0) {
+        for (const k of keys) {
+          const match = /^zadesk:presence:ws:([^:]+):user:([^:]+):inst:/.exec(k);
+          if (match) {
+            affectedMap.set(`${match[1]}:${match[2]}`, {
+              workspaceId: match[1],
+              userId: match[2],
+            });
+          }
+        }
         await redis.del(...keys, sessIdxKey);
         removedCount = Math.max(removedCount, keys.length);
       } else {
@@ -239,7 +296,86 @@ export async function revokeSessionPresence(sessionToken) {
     } catch {}
   }
 
-  return { removedCount };
+  return { removedCount, affectedWorkspaces: Array.from(affectedMap.values()) };
+}
+
+export async function recordSessionWorkspaceAccess(sessionToken, workspaceId) {
+  if (!sessionToken || !workspaceId) return;
+  const sessionHash = hashValue(sessionToken);
+  if (!memorySessionWorkspaces.has(sessionHash)) {
+    memorySessionWorkspaces.set(sessionHash, new Set());
+  }
+  memorySessionWorkspaces.get(sessionHash).add(workspaceId);
+  if (isRedisReady()) {
+    try {
+      const redis = getRedisClient();
+      const sessWsKey = `${SESSION_WORKSPACES_KEY_PREFIX}${sessionHash}`;
+      await redis.multi().sadd(sessWsKey, workspaceId).expire(sessWsKey, 8 * 24 * 3600).exec();
+    } catch {}
+  }
+}
+
+export async function consumeSessionActiveWorkspaces(sessionToken) {
+  if (!sessionToken) return [];
+  const sessionHash = hashValue(sessionToken);
+  const wsIds = new Set(memorySessionWorkspaces.get(sessionHash) || []);
+  memorySessionWorkspaces.delete(sessionHash);
+
+  if (isRedisReady()) {
+    try {
+      const redis = getRedisClient();
+      const sessWsKey = `${SESSION_WORKSPACES_KEY_PREFIX}${sessionHash}`;
+      const members = await redis.smembers(sessWsKey);
+      for (const w of members || []) wsIds.add(w);
+      await redis.del(sessWsKey);
+    } catch {}
+  }
+  return Array.from(wsIds);
+}
+
+/**
+ * Atomically claim due presence expiration deadlines using Redis Lua so a renewed
+ * heartbeat on another tab/instance (with score > now) is NEVER removed.
+ */
+export async function claimExpiredPresenceDeadlines(now = Date.now(), limit = 100) {
+  const claimed = [];
+  if (isRedisReady()) {
+    try {
+      const redis = getRedisClient();
+      const raw = await redis.eval(CLAIM_EXPIRED_PRESENCE_LUA, 1, PRESENCE_EXPIRATIONS_ZSET_KEY, String(now), String(limit));
+      if (Array.isArray(raw)) {
+        for (let i = 0; i + 1 < raw.length; i += 2) {
+          const member = String(raw[i]);
+          const score = String(raw[i + 1]);
+          const sep = member.indexOf(":");
+          if (sep > 0) {
+            claimed.push({
+              workspaceId: member.slice(0, sep),
+              userId: member.slice(sep + 1),
+              expiredScore: score,
+            });
+          }
+        }
+      }
+      return claimed;
+    } catch {}
+  }
+
+  for (const [member, deadlineMs] of memoryExpirations.entries()) {
+    if (deadlineMs <= now) {
+      memoryExpirations.delete(member);
+      const sep = member.indexOf(":");
+      if (sep > 0) {
+        claimed.push({
+          workspaceId: member.slice(0, sep),
+          userId: member.slice(sep + 1),
+          expiredScore: String(deadlineMs),
+        });
+      }
+      if (claimed.length >= limit) break;
+    }
+  }
+  return claimed;
 }
 
 async function readUserInstances({ workspaceId, userId, now = Date.now() }) {

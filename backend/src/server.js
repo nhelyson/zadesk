@@ -12,7 +12,10 @@ import {
   scheduleRecurringMaintenance,
   scheduleRecurringOutboxDispatcher,
   scheduleRecurringDowngradeProcessor,
+  scheduleRecurringAuditRelay,
+  scheduleRecurringPresenceExpiration,
 } from "./jobs/maintenanceJobs.js";
+import { relayAllPendingAuditEvents } from "./services/auditRelayService.js";
 
 const server = app.listen(env.PORT, () => {
   logger.info(`Serveur Zadesk Backend démarré sur le port ${env.PORT} (${env.NODE_ENV})`);
@@ -20,6 +23,9 @@ const server = app.listen(env.PORT, () => {
   
   // Initial startup cleanup (deduplicated by 5-min bucket) & native BullMQ cluster scheduler
   dispatchMaintenanceCleanupJob({ triggeredBy: "server_startup" }).catch(() => {});
+  relayAllPendingAuditEvents().catch((err) => {
+    logger.warn(`[ControlCenter:Relay] Relais initial au démarrage échoué: ${err.message}`);
+  });
   scheduleRecurringMaintenance().catch((err) => {
     logger.warn(`[BullMQ:Maintenance] Impossible d'enregistrer le scheduler récurrent: ${err.message}`);
   });
@@ -28,6 +34,12 @@ const server = app.listen(env.PORT, () => {
   });
   scheduleRecurringDowngradeProcessor().catch((err) => {
     logger.warn(`[BullMQ:Billing] Impossible d'enregistrer le scheduler downgrade: ${err.message}`);
+  });
+  scheduleRecurringAuditRelay().catch((err) => {
+    logger.warn(`[BullMQ:AuditRelay] Impossible d'enregistrer le scheduler audit relay: ${err.message}`);
+  });
+  scheduleRecurringPresenceExpiration().catch((err) => {
+    logger.warn(`[BullMQ:Presence] Impossible d'enregistrer le scheduler presence expiration: ${err.message}`);
   });
 });
 

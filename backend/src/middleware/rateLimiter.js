@@ -245,5 +245,13 @@ export const publicDirectoryRateLimiter = createRateLimiter({
   message: "Trop de requêtes sur l'annuaire public. Veuillez patienter quelques instants.",
 });
 
+// 9. Indicateur de saisie public : 90 requêtes par minute par IP
+export const publicTypingRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: isTest ? 300 : 90,
+  prefix: "rl:public_typing:",
+  message: "Trop de signaux de saisie. Veuillez ralentir.",
+});
+
 // Backwards compatibility alias for existing imports
 export const authRateLimiter = loginRateLimiter;

@@ -1,9 +1,34 @@
 import crypto from "crypto";
 import { prisma } from "../lib/prisma.js";
 import { env } from "../config/env.js";
-import { sendOtpEmail } from "./zavuService.js";
+import { sendOtpEmail, maskEmail } from "./zavuService.js";
 import { logger } from "../utils/logger.js";
 import { AuthError } from "./authService.js";
+
+function isLocalRegistrationEnv() {
+  return (
+    process.env.NODE_ENV !== "test" &&
+    (env.FRONTEND_URL.includes("localhost") || env.FRONTEND_URL.includes("127.0.0.1"))
+  );
+}
+
+/**
+ * Resolve OTP delivery result: allow local localhost fallback when external Zavu delivery is unavailable
+ */
+function resolveRegistrationOtpDelivery(emailRes, otpCode, normalizedEmail, fallbackErrorMsg) {
+  if (emailRes.success) {
+    return { devCode: emailRes.data?.devCode };
+  }
+
+  if (isLocalRegistrationEnv()) {
+    logger.warn(
+      `[OTP:LOCAL_FALLBACK] Zavu indisponible (${emailRes.error || "erreur inconnue"}) — utilisation du code OTP local pour ${maskEmail(normalizedEmail)} : ${otpCode}`
+    );
+    return { devCode: otpCode };
+  }
+
+  throw new AuthError(emailRes.error || fallbackErrorMsg, 502);
+}
 
 /**
  * Generate a cryptographically secure 6-digit numeric OTP
@@ -144,7 +169,7 @@ export async function createAndSendRegistrationOtp({ firstName, lastName, email,
   const otpHash = hashOtp(otpCode, normalizedEmail);
   const expiresAt = new Date(Date.now() + expirationMinutes * 60 * 1000);
 
-  // 2. Dispatch email via Zavu
+  // 2. Dispatch email via Zavu (with local dev fallback if Zavu fails on localhost)
   const emailRes = await sendOtpEmail({
     to: normalizedEmail,
     otpCode,
@@ -152,12 +177,12 @@ export async function createAndSendRegistrationOtp({ firstName, lastName, email,
     firstName,
   });
 
-  if (!emailRes.success) {
-    throw new AuthError(
-      emailRes.error || "Impossible d'envoyer l'email de vérification. Veuillez vérifier votre adresse email ou réessayer plus tard.",
-      502
-    );
-  }
+  const { devCode } = resolveRegistrationOtpDelivery(
+    emailRes,
+    otpCode,
+    normalizedEmail,
+    "Impossible d'envoyer l'email de vérification. Veuillez vérifier votre adresse email ou réessayer plus tard."
+  );
 
   // 3. Upsert temporary pending registration
   await prisma.pendingRegistration.upsert({
@@ -187,14 +212,14 @@ export async function createAndSendRegistrationOtp({ firstName, lastName, email,
   // 4. Generate signed challenge token
   const tempToken = generateTempToken(normalizedEmail, normalizedEmail, "REGISTRATION");
 
-  logger.info(`[OTP] Inscription temporaire créée et email OTP accepté pour ${normalizedEmail}`);
+  logger.info(`[OTP] Inscription temporaire créée pour ${maskEmail(normalizedEmail)}`);
 
   return {
     tempToken,
     email: normalizedEmail,
     purpose: "REGISTRATION",
     expiresAt,
-    devCode: emailRes.data?.devCode,
+    devCode,
   };
 }
 
@@ -326,7 +351,7 @@ export async function resendRegistrationOtp({ tempToken }) {
   const otpHash = hashOtp(otpCode, normalizedEmail);
   const expiresAt = new Date(Date.now() + expirationMinutes * 60 * 1000);
 
-  // Send email via Zavu
+  // Send email via Zavu (with local dev fallback if Zavu fails on localhost)
   const emailRes = await sendOtpEmail({
     to: normalizedEmail,
     otpCode,
@@ -334,12 +359,12 @@ export async function resendRegistrationOtp({ tempToken }) {
     firstName: pendingReg.firstName,
   });
 
-  if (!emailRes.success) {
-    throw new AuthError(
-      emailRes.error || "Impossible d'envoyer le code par email. Veuillez réessayer.",
-      502
-    );
-  }
+  const { devCode } = resolveRegistrationOtpDelivery(
+    emailRes,
+    otpCode,
+    normalizedEmail,
+    "Impossible d'envoyer le code par email. Veuillez réessayer."
+  );
 
   // Update pending registration
   await prisma.pendingRegistration.update({
@@ -359,7 +384,7 @@ export async function resendRegistrationOtp({ tempToken }) {
     email: normalizedEmail,
     purpose: "REGISTRATION",
     expiresAt,
-    devCode: emailRes.data?.devCode,
+    devCode,
   };
 }
 

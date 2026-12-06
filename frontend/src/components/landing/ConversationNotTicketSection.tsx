@@ -161,7 +161,7 @@ export const ConversationNotTicketSection: React.FC = () => {
       id="conversation-not-ticket"
       data-nav-theme="light"
       aria-label="Philosophie : Une conversation n'est pas un ticket"
-      className="scroll-mt-16 relative w-full bg-white text-[#0D1B3D] py-28 sm:py-36 lg:py-44 overflow-hidden"
+      className="scroll-mt-16 relative w-full bg-white text-[#0D1B3D] py-28 sm:py-36 lg:py-44 border-t border-slate-200/70 overflow-hidden"
     >
       <div className="max-w-7xl mx-auto px-6 sm:px-10 lg:px-16">
         
@@ -211,7 +211,7 @@ export const ConversationNotTicketSection: React.FC = () => {
               ref={introTextRef}
               className="text-base sm:text-lg lg:text-xl text-slate-600 font-normal leading-[1.65]"
             >
-              Une demande client ne devrait pas se perdre dans des formulaires, des numéros de dossier ou des échanges impersonnels. Chez Zadesk, nous plaçons la conversation au centre de la relation entre votre entreprise et ses clients.
+              Une demande client ne devrait pas se perdre dans des formulaires, des numéros de dossier ou des échanges impersonnels. Chez Zalisk, nous plaçons la conversation au centre de la relation entre votre entreprise et ses clients.
             </p>
           </div>
 
@@ -304,9 +304,6 @@ export const ConversationNotTicketSection: React.FC = () => {
         <div className="pt-16 sm:pt-20 border-t border-stone-200/80">
           
           <div className="max-w-2xl mb-12">
-            <span className="text-[11px] font-mono font-bold tracking-[0.22em] text-emerald-600 uppercase block mb-2">
-              Modèle Conceptuel
-            </span>
             <h4 className="text-2xl sm:text-3xl font-extrabold text-[#0D1B3D] tracking-[-0.03em]">
               De la rupture administrative au fil continu
             </h4>
@@ -343,10 +340,10 @@ export const ConversationNotTicketSection: React.FC = () => {
                 </div>
               </div>
 
-              {/* Paradigm 2: Le Fil Vivant Zadesk (Continuous Flowing Ribbon) */}
+              {/* Paradigm 2: Le Fil Vivant Zalisk (Continuous Flowing Ribbon) */}
               <div className="space-y-4">
                 <div className="flex items-center justify-between text-xs font-mono text-slate-400">
-                  <span className="uppercase tracking-widest">L&apos;Approche Zadesk (Conversation)</span>
+                  <span className="uppercase tracking-widest">L&apos;Approche Zalisk (Conversation)</span>
                   <span className="text-emerald-600 font-medium">Fil continu préservé</span>
                 </div>
 

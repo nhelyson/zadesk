@@ -60,6 +60,8 @@ interface TeamMember {
   maxCapacity?: number | null;
   autoAssignmentEnabled?: boolean | null;
   activeChats?: number;
+  activeConversations?: number;
+  activeTickets?: number;
   resolvedToday?: number;
   specialties: string[];
   skills: SkillItem[];
@@ -156,6 +158,7 @@ export default function AgentsPage() {
   const [editSkillName, setEditSkillName] = useState('');
   const [editSkillDesc, setEditSkillDesc] = useState('');
   const [savingSkillEdit, setSavingSkillEdit] = useState(false);
+  const [togglingAutoId, setTogglingAutoId] = useState<string | null>(null);
 
   const canManage = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
   const canInvite = ['OWNER', 'ADMIN'].includes(userRole);
@@ -362,6 +365,25 @@ export default function AgentsPage() {
     }
   };
 
+  const handleToggleAutoAssignment = async (member: TeamMember) => {
+    if (!currentWorkspace?.id || !canManage || togglingAutoId) return;
+    const currentEnabled =
+      typeof member.autoAssignmentEnabled === 'boolean'
+        ? member.autoAssignmentEnabled
+        : member.role === 'AGENT';
+    setTogglingAutoId(member.id);
+    try {
+      await workspaceApi.updateAgentStatus(currentWorkspace.id, member.id, {
+        autoAssignmentEnabled: !currentEnabled,
+      });
+      await loadData(true);
+    } catch (err: any) {
+      alert(err.message || "Impossible de modifier la participation à l'attribution automatique.");
+    } finally {
+      setTogglingAutoId(null);
+    }
+  };
+
   const filteredMembers = members.filter((m) => {
     if (roleFilter === 'AGENTS' && m.role !== 'AGENT') return false;
     if (roleFilter === 'MANAGERS' && m.role !== 'MANAGER') return false;
@@ -514,8 +536,8 @@ export default function AgentsPage() {
         </div>
 
         {activeTab === 'team' && (
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <div className="hidden md:flex items-center gap-0.5 bg-[#F4F3EF] p-0.5 rounded-lg border border-[#E5E4DF] text-xs">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-0.5 bg-[#F4F3EF] p-0.5 rounded-lg border border-[#E5E4DF] text-xs overflow-x-auto max-w-full no-scrollbar">
               {(
                 [
                   { id: 'ALL', label: 'Tous' },
@@ -597,161 +619,269 @@ export default function AgentsPage() {
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {filteredMembers.map((member) => {
-                const presenceInfo = PRESENCE_META[member.presence || 'OFFLINE'];
-                const availabilityInfo =
-                  AVAILABILITY_META[member.availability || 'AVAILABLE'] ||
-                  AVAILABILITY_META.AVAILABLE;
-                const accountInfo =
-                  ACCOUNT_STATUS_META[member.accountStatus || 'ACTIVE'] ||
-                  ACCOUNT_STATUS_META.ACTIVE;
-                const isSelf = Boolean(user?.id && member.id === user.id);
+            <div className="rounded-2xl zalisk-surface overflow-hidden">
+              {/* Desktop Dense Directory Table (Linear / Apple depth — zéro carte dans la carte) */}
+              <div className="hidden lg:block overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#0D1B3D]/8 bg-[#F8F7F3]/90 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400">
+                      <th className="py-3 pl-5 pr-3">Collaborateur</th>
+                      <th className="py-3 px-3">Rôle</th>
+                      <th className="py-3 px-3">Présence & Dispo</th>
+                      <th className="py-3 px-3">Attribution auto</th>
+                      <th className="py-3 px-3">Compétences</th>
+                      <th className="py-3 pl-3 pr-5 text-right">Charge</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#0D1B3D]/6 text-xs">
+                    {filteredMembers.map((member) => {
+                      const presenceInfo = PRESENCE_META[member.presence || 'OFFLINE'];
+                      const availabilityInfo =
+                        AVAILABILITY_META[member.availability || 'AVAILABLE'] ||
+                        AVAILABILITY_META.AVAILABLE;
+                      const accountInfo =
+                        ACCOUNT_STATUS_META[member.accountStatus || 'ACTIVE'] ||
+                        ACCOUNT_STATUS_META.ACTIVE;
+                      const isSelf = Boolean(user?.id && member.id === user.id);
+                      const autoEnabled =
+                        typeof member.autoAssignmentEnabled === 'boolean'
+                          ? member.autoAssignmentEnabled
+                          : member.role === 'AGENT';
 
-                return (
-                  <div
-                    key={member.id}
-                    className="p-4 sm:p-5 rounded-xl bg-white border border-[#E5E4DF] space-y-3.5 flex flex-col justify-between"
-                  >
-                    {/* Identité & rôle */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="relative shrink-0">
-                          <div className="w-10 h-10 rounded-lg bg-[#0D1B3D] text-white flex items-center justify-center font-bold text-xs">
-                            {member.name.charAt(0).toUpperCase()}
-                          </div>
-                          <span
-                            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${presenceInfo.dotClass}`}
-                            title={`Présence détectée : ${presenceInfo.label}`}
-                          />
-                        </div>
+                      return (
+                        <tr key={member.id} className="hover:bg-[#FAFAF8] transition-colors">
+                          <td className="py-2.5 pl-4 pr-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="relative shrink-0">
+                                <div className="w-8 h-8 rounded-full bg-[#0D1B3D] text-white flex items-center justify-center font-bold text-xs">
+                                  {member.name.charAt(0).toUpperCase()}
+                                </div>
+                                <span
+                                  className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${presenceInfo.dotClass}`}
+                                  title={`Présence : ${presenceInfo.label}`}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-semibold text-[#0D1B3D] truncate">
+                                    {member.name}
+                                  </span>
+                                  {member.accountStatus !== 'ACTIVE' && (
+                                    <span className={`text-[10px] font-semibold ${accountInfo.textClass}`}>
+                                      ({accountInfo.label})
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-500 truncate max-w-[220px]">
+                                  {member.email}
+                                  {member.phone ? ` · ${member.phone}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
 
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="text-sm font-bold text-[#0D1B3D] truncate">
-                              {member.name}
-                            </h3>
-                            <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#FAFAF8] text-slate-700 border border-[#E5E4DF]">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#FAFAF8] text-[#0D1B3D] border border-[#E5E4DF]">
                               {ROLE_LABELS[member.role]}
                             </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5 truncate">
-                            <Mail className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span className="truncate">{member.email}</span>
-                            {member.phone && (
-                              <>
-                                <span className="text-slate-300">·</span>
-                                <Phone className="w-3 h-3 text-slate-400 shrink-0" />
-                                <span className="font-mono">{member.phone}</span>
-                              </>
+                            {member.title && (
+                              <span className="block text-[10.5px] text-slate-400 mt-0.5 truncate max-w-[130px]">
+                                {member.title}
+                              </span>
                             )}
-                          </p>
+                          </td>
+
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`w-1.5 h-1.5 rounded-full ${presenceInfo.dotClass}`} />
+                              <span className={`font-medium ${presenceInfo.textClass}`}>
+                                {presenceInfo.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] mt-0.5">
+                              <span className={availabilityInfo.textClass}>
+                                {availabilityInfo.label}
+                              </span>
+                              {isSelf && (
+                                <Link
+                                  href="/app/agent/profile"
+                                  className="text-[10.5px] text-slate-500 hover:text-[#0D1B3D] underline"
+                                >
+                                  Modifier
+                                </Link>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            {canManage ? (
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={autoEnabled}
+                                disabled={togglingAutoId === member.id || member.accountStatus !== 'ACTIVE'}
+                                onClick={() => handleToggleAutoAssignment(member)}
+                                className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-40 ${
+                                  autoEnabled ? 'bg-[#0D1B3D]' : 'bg-slate-200'
+                                }`}
+                                title={
+                                  autoEnabled
+                                    ? 'Reçoit de nouvelles conversations'
+                                    : 'Supervision uniquement (hors file auto)'
+                                }
+                              >
+                                <span
+                                  className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-200 ${
+                                    autoEnabled ? 'translate-x-4' : 'translate-x-0'
+                                  }`}
+                                />
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-500">
+                                {autoEnabled ? 'Active' : 'Désactivée'}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-2.5 px-3 max-w-[260px]">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {member.skills && member.skills.length > 0 ? (
+                                member.skills.map((s) => (
+                                  <span
+                                    key={s.id}
+                                    className="px-1.5 py-0.5 rounded bg-[#F4F3EF] text-[#0D1B3D] text-[10.5px] font-medium border border-[#E5E4DF]"
+                                  >
+                                    {s.name}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="text-[11px] text-slate-400">Polyvalent</span>
+                              )}
+                              {canManage && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSkillModalAgent(member)}
+                                  className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold text-[#0D1B3D] hover:bg-[#F4F3EF] inline-flex items-center gap-1 cursor-pointer"
+                                  title="Gérer les compétences"
+                                >
+                                  <Sliders className="w-3 h-3 text-slate-400" />
+                                  <span>Gérer</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap tabular-nums">
+                            <div className="font-semibold text-[#0D1B3D]">
+                              {member.activeConversations ?? member.activeChats ?? 0} /{' '}
+                              {member.maxCapacity || 10} conv.
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {member.activeTickets ?? 0} tickets · {member.resolvedToday ?? 0} rés.
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile / Tablette Liste compacte */}
+              <div className="lg:hidden divide-y divide-[#E5E4DF]/70">
+                {filteredMembers.map((member) => {
+                  const presenceInfo = PRESENCE_META[member.presence || 'OFFLINE'];
+                  const availabilityInfo =
+                    AVAILABILITY_META[member.availability || 'AVAILABLE'] ||
+                    AVAILABILITY_META.AVAILABLE;
+                  const isSelf = Boolean(user?.id && member.id === user.id);
+                  const autoEnabled =
+                    typeof member.autoAssignmentEnabled === 'boolean'
+                      ? member.autoAssignmentEnabled
+                      : member.role === 'AGENT';
+
+                  return (
+                    <div key={member.id} className="p-3.5 space-y-2.5 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="relative shrink-0">
+                            <div className="w-8 h-8 rounded-full bg-[#0D1B3D] text-white flex items-center justify-center font-bold text-xs">
+                              {member.name.charAt(0).toUpperCase()}
+                            </div>
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${presenceInfo.dotClass}`}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-bold text-[#0D1B3D] truncate">{member.name}</p>
+                            <p className="text-[11px] text-slate-500 truncate">{member.email}</p>
+                          </div>
                         </div>
-                      </div>
-
-                      <span className="text-[11px] font-medium text-slate-500 shrink-0">
-                        {member.title}
-                      </span>
-                    </div>
-
-                    {/* 3 états distincts en lecture seule : Présence / Disponibilité / Compte */}
-                    <div className="grid grid-cols-3 gap-2 p-2.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-xs">
-                      <div>
-                        <span className="text-[10px] font-medium text-slate-400 block">
-                          Présence
-                        </span>
-                        <span
-                          className={`mt-0.5 inline-flex items-center gap-1.5 font-medium ${presenceInfo.textClass}`}
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full ${presenceInfo.dotClass}`} />
-                          <span>{presenceInfo.label}</span>
+                        <span className="px-2 py-0.5 rounded bg-[#FAFAF8] border border-[#E5E4DF] text-[10px] font-semibold text-[#0D1B3D] shrink-0">
+                          {ROLE_LABELS[member.role]}
                         </span>
                       </div>
 
-                      <div>
-                        <span className="text-[10px] font-medium text-slate-400 block">
-                          Disponibilité
-                        </span>
-                        <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
-                          <span className={availabilityInfo.textClass}>
-                            {availabilityInfo.label}
-                          </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-2">
+                          <span className={presenceInfo.textClass}>{presenceInfo.label}</span>
+                          <span className="text-slate-300">·</span>
+                          <span className={availabilityInfo.textClass}>{availabilityInfo.label}</span>
                           {isSelf && (
-                            <Link
-                              href="/app/agent/profile"
-                              className="text-[10px] text-slate-500 hover:text-[#0D1B3D] underline"
-                            >
+                            <Link href="/app/agent/profile" className="underline text-slate-500">
                               Modifier
                             </Link>
                           )}
                         </div>
-                      </div>
-
-                      <div>
-                        <span className="text-[10px] font-medium text-slate-400 block">
-                          Compte
-                        </span>
-                        <span className={`mt-0.5 block font-medium ${accountInfo.textClass}`}>
-                          {accountInfo.label}
+                        <span className="text-slate-500 tabular-nums">
+                          {member.activeConversations ?? member.activeChats ?? 0}/{member.maxCapacity || 10} conv.
                         </span>
                       </div>
-                    </div>
 
-                    {/* Compétences */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-medium text-slate-500">
-                          Compétences
-                        </span>
-                        {canManage && (
-                          <button
-                            type="button"
-                            onClick={() => setSkillModalAgent(member)}
-                            className="text-[11px] font-semibold text-[#0D1B3D] hover:underline flex items-center gap-1 cursor-pointer"
-                          >
-                            <Sliders className="w-3 h-3 text-slate-400" />
-                            <span>Associer</span>
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5 items-center min-h-[24px]">
-                        {member.skills && member.skills.length > 0 ? (
-                          member.skills.map((s) => (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E5E4DF]/60">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {member.skills?.map((s) => (
                             <span
                               key={s.id}
-                              className="px-2 py-0.5 rounded-md bg-[#F4F3EF] text-[#0D1B3D] text-[11px] font-medium border border-[#E5E4DF]"
+                              className="px-1.5 py-0.5 rounded bg-[#F4F3EF] text-[#0D1B3D] text-[10px]"
                             >
                               {s.name}
                             </span>
-                          ))
-                        ) : (
-                          <span className="text-[11px] text-slate-400">
-                            {activeSkills.length === 0
-                              ? 'Conseiller polyvalent (aucune compétence configurée)'
-                              : 'Aucune compétence associée'}
-                          </span>
+                          ))}
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => setSkillModalAgent(member)}
+                              className="text-[11px] font-semibold text-[#0D1B3D] underline cursor-pointer"
+                            >
+                              Compétences
+                            </button>
+                          )}
+                        </div>
+
+                        {canManage && (
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={autoEnabled}
+                            disabled={togglingAutoId === member.id || member.accountStatus !== 'ACTIVE'}
+                            onClick={() => handleToggleAutoAssignment(member)}
+                            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                              autoEnabled ? 'bg-[#0D1B3D]' : 'bg-slate-200'
+                            }`}
+                          >
+                            <span
+                              className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                                autoEnabled ? 'translate-x-4' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
                         )}
                       </div>
                     </div>
-
-                    {/* Charge de travail réelle */}
-                    <div className="pt-2.5 border-t border-[#F0EFEA] flex items-center justify-between text-[11px] text-slate-500">
-                      <span className="tabular-nums">
-                        Charge :{' '}
-                        <strong className="text-[#0D1B3D]">
-                          {member.activeChats ?? 0} / {member.maxCapacity || 10}
-                        </strong>{' '}
-                        dossiers actifs
-                      </span>
-                      <span className="tabular-nums">
-                        <strong className="text-[#0D1B3D]">{member.resolvedToday ?? 0}</strong>{' '}
-                        résolu{(member.resolvedToday ?? 0) > 1 ? 's' : ''} aujourd&apos;hui
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           )}
         </>

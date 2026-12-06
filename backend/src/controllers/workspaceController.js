@@ -112,7 +112,10 @@ export async function createWorkspace(req, res, next) {
 export async function updateWorkspace(req, res, next) {
   try {
     const { workspaceId } = req.params;
-    const updated = await updateWorkspaceService(workspaceId, req.user.id, req.body);
+    const updated = await updateWorkspaceService(workspaceId, req.user.id, req.body, {
+      ipAddress: req.ip || req.socket?.remoteAddress || null,
+      userAgent: req.headers["user-agent"] || null,
+    });
     return sendSuccess(res, { workspace: updated }, "Espace de travail mis à jour avec succès.");
   } catch (error) {
     next(error);
@@ -282,7 +285,7 @@ export async function listInvitations(req, res, next) {
 export async function cancelInvitation(req, res, next) {
   try {
     const { workspaceId, invitationId } = req.params;
-    await cancelWorkspaceInvitation(workspaceId, invitationId);
+    await cancelWorkspaceInvitation(workspaceId, invitationId, req.user.id);
     return sendSuccess(res, null, "Invitation révoquée avec succès.");
   } catch (error) {
     if (error.status) {
@@ -306,7 +309,7 @@ export async function getSkills(req, res, next) {
 export async function createSkill(req, res, next) {
   try {
     const { workspaceId } = req.params;
-    const skill = await createWorkspaceSkill(workspaceId, req.body);
+    const skill = await createWorkspaceSkill(workspaceId, req.body, req.user.id);
     return sendSuccess(res, 201, "Compétence créée avec succès.", { skill });
   } catch (error) {
     return sendError(res, error.message || "Erreur création compétence.", error.status || 400);
@@ -316,7 +319,7 @@ export async function createSkill(req, res, next) {
 export async function updateSkill(req, res, next) {
   try {
     const { workspaceId, skillId } = req.params;
-    const skill = await updateWorkspaceSkill(workspaceId, skillId, req.body);
+    const skill = await updateWorkspaceSkill(workspaceId, skillId, req.body, req.user.id);
     return sendSuccess(res, { skill }, "Compétence mise à jour avec succès.");
   } catch (error) {
     return sendError(res, error.message || "Erreur mise à jour compétence.", error.status || 400);
@@ -340,7 +343,7 @@ export async function assignSkillToAgent(req, res, next) {
 export async function removeSkillFromAgent(req, res, next) {
   try {
     const { workspaceId, agentId, skillId } = req.params;
-    await removeAgentSkill(workspaceId, agentId, skillId);
+    await removeAgentSkill(workspaceId, agentId, skillId, req.user.id);
     return sendSuccess(res, null, "Compétence retirée du conseiller.");
   } catch (error) {
     next(error);

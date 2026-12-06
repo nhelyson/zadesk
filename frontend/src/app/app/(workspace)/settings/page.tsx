@@ -206,6 +206,8 @@ export default function SettingsPage() {
   const [savedSuccess, setSavedSuccess] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [dangerConfirmName, setDangerConfirmName] = useState('');
+  const [dangerFeedback, setDangerFeedback] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
 
   // General state
   const [name, setName] = useState('');
@@ -525,7 +527,7 @@ export default function SettingsPage() {
   };
 
   return (
-    <div className="space-y-5 max-w-6xl mx-auto pb-16 text-[#0D1B3D]">
+    <div className="space-y-5 pb-16 text-[#0D1B3D]">
       {/* Barre d'actions compacte en haut à droite (sans bloc titre redondant) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-500">
@@ -579,7 +581,9 @@ export default function SettingsPage() {
           { id: 'branding' as const, label: 'Page publique' },
           { id: 'canned' as const, label: `Réponses (${cannedResponses.length})` },
           { id: 'hours' as const, label: 'Horaires' },
-          { id: 'danger' as const, label: 'Zone sensible', danger: true },
+          ...(userRole === 'OWNER'
+            ? [{ id: 'danger' as const, label: 'Zone sensible', danger: true }]
+            : []),
         ].map((tab) => (
           <button
             key={tab.id}
@@ -600,15 +604,17 @@ export default function SettingsPage() {
         ))}
       </div>
 
-      {/* Mise en page 2 colonnes style Stripe (Desktop >= lg) */}
-      <div className="lg:flex lg:gap-8 lg:items-start">
-        <aside className="hidden lg:block w-52 shrink-0 sticky top-20 space-y-1">
+      {/* Mise en page 2 colonnes sobre (Desktop >= lg) */}
+      <div className="lg:flex lg:gap-7 lg:items-start">
+        <aside className="hidden lg:block w-52 shrink-0 sticky top-16 space-y-1">
           {[
             { id: 'general' as const, label: 'Général & Contacts' },
             { id: 'branding' as const, label: 'Page publique & Charte' },
             { id: 'canned' as const, label: `Réponses rapides (${cannedResponses.length})` },
             { id: 'hours' as const, label: 'Horaires d’ouverture' },
-            { id: 'danger' as const, label: 'Zone sensible', danger: true },
+            ...(userRole === 'OWNER'
+              ? [{ id: 'danger' as const, label: 'Zone sensible', danger: true }]
+              : []),
           ].map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -1480,24 +1486,53 @@ export default function SettingsPage() {
             <h3 className="text-sm font-bold">Zone sensible</h3>
           </div>
           <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
-            La suppression de cet espace de travail est irréversible. Toutes les données associées seront définitivement effacées.
+            La suppression de cet espace de travail est irréversible. Toutes les conversations, dossiers clients, paramètres et accès associés seront définitivement supprimés.
           </p>
-          <div className="pt-1">
+
+          <div className="max-w-md space-y-2.5 pt-1">
+            <label className="block text-[11px] font-medium text-slate-600">
+              Saisissez <strong className="text-[#0D1B3D]">{name || currentWorkspace?.name}</strong> pour demander la suppression :
+            </label>
+            <input
+              type="text"
+              value={dangerConfirmName}
+              onChange={(e) => {
+                setDangerConfirmName(e.target.value);
+                setDangerFeedback(null);
+              }}
+              placeholder={name || currentWorkspace?.name || 'Nom de l’entreprise'}
+              className="w-full h-9 px-3 rounded-lg bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:outline-none focus:border-rose-500"
+            />
+            {dangerFeedback && (
+              <p
+                className={`text-[11px] px-3 py-2 rounded-lg border ${
+                  dangerFeedback.tone === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-[#FAFAF8] border-[#E5E4DF] text-[#0D1B3D]'
+                }`}
+              >
+                {dangerFeedback.text}
+              </p>
+            )}
             <button
               type="button"
               onClick={() => {
-                const conf = prompt(
-                  `Pour confirmer la suppression définitive, veuillez taper le nom exact de l'entreprise : "${name}"`
-                );
-                if (conf === name) {
-                  alert('Protection active : la suppression complète en environnement de production requiert la confirmation du support Zalisk.');
-                } else if (conf !== null) {
-                  alert('Le nom saisi ne correspond pas. Suppression annulée.');
+                const expected = (name || currentWorkspace?.name || '').trim();
+                if (!expected || dangerConfirmName.trim() !== expected) {
+                  setDangerFeedback({
+                    tone: 'error',
+                    text: 'Le nom saisi ne correspond pas exactement à celui de votre espace.',
+                  });
+                  return;
                 }
+                setDangerFeedback({
+                  tone: 'info',
+                  text: 'Protection active : la suppression définitive d’un espace en production est soumise à validation par le support Zalisk.',
+                });
               }}
-              className="px-4 min-h-[38px] rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors flex items-center gap-2 cursor-pointer"
+              className="px-4 h-9 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer"
             >
-              <Trash2 className="w-4 h-4" />
+              <Trash2 className="w-3.5 h-3.5" />
               <span>Supprimer cet espace</span>
             </button>
           </div>
@@ -1528,23 +1563,23 @@ export default function SettingsPage() {
 
             <form onSubmit={handleSaveCannedResponse} className="space-y-4 text-xs">
               <div className="space-y-1.5">
-                <label className="font-bold text-slate-700">Titre de la réponse *</label>
+                <label className="font-semibold text-[#0D1B3D]">Titre de la réponse *</label>
                 <input
                   type="text"
                   required
                   value={editingResponse.title}
                   onChange={(e) => setEditingResponse({ ...editingResponse, title: e.target.value })}
                   placeholder="Ex: Confirmation de prise en charge"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-emerald-500 font-semibold"
+                  className="w-full h-9 px-3 rounded-lg border border-[#E5E4DF] text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] font-medium"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="font-bold text-slate-700">Catégorie</label>
+                <label className="font-semibold text-[#0D1B3D]">Catégorie</label>
                 <select
                   value={editingResponse.category}
                   onChange={(e) => setEditingResponse({ ...editingResponse, category: e.target.value })}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-emerald-500 font-semibold bg-white"
+                  className="w-full h-9 px-3 rounded-lg border border-[#E5E4DF] text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] font-medium bg-white"
                 >
                   <option value="Accueil">Accueil</option>
                   <option value="Informations générales">Informations générales</option>
@@ -1556,32 +1591,32 @@ export default function SettingsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="font-bold text-slate-700">Contenu du message réutilisable *</label>
+                <label className="font-semibold text-[#0D1B3D]">Contenu du message réutilisable *</label>
                 <textarea
                   rows={4}
                   required
                   value={editingResponse.content}
                   onChange={(e) => setEditingResponse({ ...editingResponse, content: e.target.value })}
                   placeholder="Rédigez le texte exact qui sera inséré dans la conversation..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 focus:outline-none focus:border-emerald-500 leading-relaxed resize-y"
+                  className="w-full px-3 py-2 rounded-lg border border-[#E5E4DF] text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] leading-relaxed resize-y"
                 />
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-between pt-3 border-t border-[#E5E4DF]">
                 <button
                   type="button"
                   onClick={() => {
                     setIsCannedModalOpen(false);
                     setEditingResponse(null);
                   }}
-                  className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 font-semibold cursor-pointer"
+                  className="px-3.5 h-8 rounded-lg border border-[#E5E4DF] bg-white text-slate-600 hover:bg-[#F4F3EF] hover:text-[#0D1B3D] font-medium cursor-pointer"
                 >
                   Annuler
                 </button>
 
                 <button
                   type="submit"
-                  className="px-4 min-h-[38px] rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold cursor-pointer"
+                  className="px-4 h-8 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold cursor-pointer"
                 >
                   {editingResponse.id ? 'Mettre à jour' : 'Créer la réponse'}
                 </button>

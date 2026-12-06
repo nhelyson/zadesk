@@ -313,7 +313,7 @@ export const PWAProvider = ({ children }: { children: React.ReactNode }) => {
             <div className="flex-1 min-w-0 space-y-1">
               <p className="text-xs font-bold text-white">Mise à jour prête</p>
               <p className="text-[11px] text-slate-300 leading-tight">
-                Une nouvelle version optimisée de Zadesk est disponible.
+                Une nouvelle version optimisée de Zalisk est disponible.
               </p>
               <div className="pt-2">
                 <Button
@@ -344,7 +344,7 @@ export const PWAProvider = ({ children }: { children: React.ReactNode }) => {
             <div className="flex-1 min-w-0 space-y-1">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
-                  <p className="text-xs font-bold text-navy-900">Installer Zadesk</p>
+                  <p className="text-xs font-bold text-navy-900">Installer Zalisk</p>
                   <span className="px-1.5 py-0.2 text-[9px] font-bold bg-emerald-100 text-emerald-800 rounded-full">
                     Rapide & Léger
                   </span>
@@ -359,8 +359,8 @@ export const PWAProvider = ({ children }: { children: React.ReactNode }) => {
               </div>
               <p className="text-[11px] text-slate-600 leading-tight">
                 {isIOS
-                  ? "Ajoutez Zadesk sur votre écran d'accueil pour un accès instantané à votre SAV."
-                  : "Installez l'application Zadesk sur votre appareil pour une expérience plein écran sans latence."}
+                  ? "Ajoutez Zalisk sur votre écran d'accueil pour un accès instantané à votre SAV."
+                  : "Installez l'application Zalisk sur votre appareil pour une expérience plein écran sans latence."}
               </p>
               <div className="pt-2 flex items-center gap-2">
                 <Button
@@ -401,7 +401,7 @@ export const PWAProvider = ({ children }: { children: React.ReactNode }) => {
                 </div>
                 <div>
                   <h3 id="ios-install-title" className="text-base font-bold text-navy-900">
-                    Installer Zadesk sur iOS
+                    Installer Zalisk sur iOS
                   </h3>
                   <p className="text-xs text-slate-500">Ajouter à l&apos;écran d&apos;accueil en 3 étapes</p>
                 </div>

@@ -1,6 +1,11 @@
 import { prisma } from "../lib/prisma.js";
 import { cacheService } from "../cache/cacheService.js";
 import { getWorkspaceActivePlan } from "./commercialService.js";
+import {
+  recordWorkspaceActivitySafe,
+  triggerAuditRelayAsync,
+  AUDIT_ACTIONS,
+} from "./activityAuditService.js";
 
 export const ESTABLISHMENT_TYPES = [
   "HEADQUARTERS",
@@ -159,7 +164,7 @@ export async function getEstablishmentById(workspaceId, establishmentId) {
 /**
  * Create a new establishment
  */
-export async function createEstablishment(workspaceId, data) {
+export async function createEstablishment(workspaceId, data, actingUserId = null, auditContext = {}) {
   const {
     name,
     type = "BRANCH",
@@ -266,9 +271,27 @@ export async function createEstablishment(workspaceId, data) {
       },
     });
 
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: actingUserId,
+      actorType: actingUserId ? "HUMAN" : "SYSTEM",
+      category: "SETTINGS",
+      action: AUDIT_ACTIONS.ESTABLISHMENT_CREATED,
+      entityType: "ESTABLISHMENT",
+      entityId: created.id,
+      severity: "WARNING",
+      retentionClass: "SENSITIVE",
+      source: "WEB_APP",
+      newValue: { name: created.name, type: created.type, isMain: created.isMain, city: created.city },
+      ipAddress: auditContext?.ipAddress || null,
+      userAgent: auditContext?.userAgent || null,
+      triggerRelay: false,
+    });
+
     return created;
   });
 
+  triggerAuditRelayAsync(workspaceId);
   await invalidateEstablishmentCaches(workspaceId);
   return result;
 }
@@ -276,7 +299,7 @@ export async function createEstablishment(workspaceId, data) {
 /**
  * Update an existing establishment
  */
-export async function updateEstablishment(workspaceId, establishmentId, data) {
+export async function updateEstablishment(workspaceId, establishmentId, data, actingUserId = null, auditContext = {}) {
   // Strict multi-tenant verification
   const existing = await prisma.establishment.findFirst({
     where: {
@@ -382,9 +405,29 @@ export async function updateEstablishment(workspaceId, establishmentId, data) {
       data: dataToUpdate,
     });
 
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: actingUserId,
+      actorType: actingUserId ? "HUMAN" : "SYSTEM",
+      category: "SETTINGS",
+      action: AUDIT_ACTIONS.ESTABLISHMENT_UPDATED,
+      entityType: "ESTABLISHMENT",
+      entityId: establishmentId,
+      severity: "WARNING",
+      retentionClass: "SENSITIVE",
+      source: "WEB_APP",
+      previousValue: { name: existing.name, type: existing.type, isMain: existing.isMain, isActive: existing.isActive },
+      newValue: { name: updated.name, type: updated.type, isMain: updated.isMain, isActive: updated.isActive },
+      details: { updatedFields: Object.keys(dataToUpdate) },
+      ipAddress: auditContext?.ipAddress || null,
+      userAgent: auditContext?.userAgent || null,
+      triggerRelay: false,
+    });
+
     return updated;
   });
 
+  triggerAuditRelayAsync(workspaceId);
   await invalidateEstablishmentCaches(workspaceId);
   return result;
 }
@@ -392,7 +435,7 @@ export async function updateEstablishment(workspaceId, establishmentId, data) {
 /**
  * Delete an establishment
  */
-export async function deleteEstablishment(workspaceId, establishmentId) {
+export async function deleteEstablishment(workspaceId, establishmentId, actingUserId = null, auditContext = {}) {
   // Strict multi-tenant verification
   const existing = await prisma.establishment.findFirst({
     where: {
@@ -408,10 +451,29 @@ export async function deleteEstablishment(workspaceId, establishmentId) {
     throw error;
   }
 
-  await prisma.establishment.delete({
-    where: { id: establishmentId },
+  await prisma.$transaction(async (tx) => {
+    await tx.establishment.delete({
+      where: { id: establishmentId },
+    });
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: actingUserId,
+      actorType: actingUserId ? "HUMAN" : "SYSTEM",
+      category: "SETTINGS",
+      action: AUDIT_ACTIONS.ESTABLISHMENT_DELETED,
+      entityType: "ESTABLISHMENT",
+      entityId: establishmentId,
+      severity: "WARNING",
+      retentionClass: "SENSITIVE",
+      source: "WEB_APP",
+      previousValue: { name: existing.name, type: existing.type, city: existing.city },
+      ipAddress: auditContext?.ipAddress || null,
+      userAgent: auditContext?.userAgent || null,
+      triggerRelay: false,
+    });
   });
 
+  triggerAuditRelayAsync(workspaceId);
   await invalidateEstablishmentCaches(workspaceId);
   return { success: true };
 }

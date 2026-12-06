@@ -78,7 +78,7 @@ export const FAQSection: React.FC = () => {
       id: "faq-1",
       category: "public",
       categoryLabel: "Grand Public",
-      question: "Comment contacter une entreprise présente sur Zadesk ?",
+      question: "Comment contacter une entreprise présente sur Zalisk ?",
       answer:
         "Consultez le répertoire public des commerces et services (/entreprises). Sélectionnez l'enseigne souhaitée, puis ouvrez immédiatement la conversation en direct depuis votre navigateur web, ou repérez ses établissements les plus proches.",
     },
@@ -124,7 +124,7 @@ export const FAQSection: React.FC = () => {
       categoryLabel: "Entreprises",
       question: "Plusieurs collaborateurs peuvent-ils traiter les messages en simultané ?",
       answer:
-        "Oui. Zadesk est une plateforme conçue pour le travail en équipe. Vous invitez vos agents par e-mail en leur attribuant des rôles (manager, agent) et des compétences. Vos équipes répondent depuis une interface web unifiée sur ordinateur, sans jamais dévoiler leurs numéros personnels.",
+        "Oui. Zalisk est une plateforme conçue pour le travail en équipe. Vous invitez vos agents par e-mail en leur attribuant des rôles (manager, agent) et des compétences. Vos équipes répondent depuis une interface web unifiée sur ordinateur, sans jamais dévoiler leurs numéros personnels.",
     },
     {
       id: "faq-7",
@@ -140,7 +140,7 @@ export const FAQSection: React.FC = () => {
       categoryLabel: "Entreprises",
       question: "Comment les clients découvrent-ils le service de mon entreprise ?",
       answer:
-        "Dès l'activation de votre espace, votre entreprise bénéficie d'une page publique sur le répertoire Zadesk. Vous pouvez également partager votre lien direct sur votre site web, vos réseaux sociaux ou vos supports commerciaux.",
+        "Dès l'activation de votre espace, votre entreprise bénéficie d'une page publique sur le répertoire Zalisk. Vous pouvez également partager votre lien direct sur votre site web, vos réseaux sociaux ou vos supports commerciaux.",
     },
   ];
 
@@ -171,18 +171,11 @@ export const FAQSection: React.FC = () => {
           {/* ========================================================== */}
           <div ref={leftColRef} className="lg:col-span-5 lg:sticky lg:top-32 space-y-8">
             
-            {/* Label discret épuré */}
             <div>
-              <div className="mb-4">
-                <span className="font-mono text-[11px] sm:text-xs font-bold uppercase tracking-[0.18em] text-emerald-700 block">
-                  Questions fréquentes
-                </span>
-              </div>
-
               {/* Titre monumental */}
               <h2 className="text-[clamp(2.4rem,4.4vw,4rem)] font-black text-[#0D1B3D] tracking-[-0.04em] leading-[0.98] uppercase">
                 Comprendre<br />
-                <span className="text-slate-400 font-medium">Zadesk</span>
+                <span className="text-slate-400 font-medium">Zalisk</span>
               </h2>
 
               <p className="mt-5 text-base sm:text-lg text-slate-600 font-normal leading-relaxed">

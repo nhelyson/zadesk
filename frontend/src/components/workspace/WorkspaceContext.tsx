@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { apiRequest, agentApi, commercialApi } from '@/lib/api';
+import { apiRequest, agentApi, commercialApi, controlCenterApi } from '@/lib/api';
 import {
   Workspace,
   User,
@@ -10,6 +10,11 @@ import {
   PresenceState,
   WorkspaceUsageSummary,
 } from '@/types/workspace';
+import {
+  WorkspaceNotificationItem,
+  WorkspaceBadgesSummary,
+  EMPTY_WORKSPACE_BADGES,
+} from '@/types/notifications';
 import { usePulseStream, PulseNotificationItem, PulseEventData } from '@/hooks/usePulseStream';
 
 export const notifyWorkspaceDataUpdated = () => {
@@ -27,11 +32,15 @@ interface WorkspaceContextType {
   userRole: Role;
   actualRole: Role;
   isActualAdminOrOwner: boolean;
+  canViewTeamActivity: boolean;
+  canDelegateTeamActivity: boolean;
   isEnterprise: boolean;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (collapsed: boolean) => void;
   mobileSidebarOpen: boolean;
   setMobileSidebarOpen: (open: boolean) => void;
+  isMobileConversationThread: boolean;
+  setIsMobileConversationThread: (open: boolean) => void;
   setCurrentWorkspace: (workspace: Workspace) => void;
   createWorkspace: (data: string | Record<string, any>) => Promise<Workspace>;
   refreshWorkspaces: () => Promise<void>;
@@ -49,6 +58,19 @@ interface WorkspaceContextType {
   myPresence: PresenceState;
   workspaceUsage: WorkspaceUsageSummary | null;
   refreshWorkspaceUsage: () => Promise<void>;
+  notifications: WorkspaceNotificationItem[];
+  unreadNotificationsCount: number;
+  notificationsLoading: boolean;
+  notificationsHasMore: boolean;
+  badges: WorkspaceBadgesSummary;
+  refreshNotifications: () => Promise<void>;
+  loadMoreNotifications: () => Promise<void>;
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  refreshBadges: () => Promise<void>;
+  markControlCenterSeen: (upToCommitSeq?: string | null) => Promise<void>;
+  markConversationReadServer: (conversationId: string, lastReadMessageId?: string | null) => Promise<void>;
+  markConversationUnreadServer: (conversationId: string) => Promise<void>;
 }
 
 export const WorkspaceContext = createContext<WorkspaceContextType>({
@@ -60,11 +82,15 @@ export const WorkspaceContext = createContext<WorkspaceContextType>({
   userRole: 'AGENT',
   actualRole: 'OWNER',
   isActualAdminOrOwner: true,
+  canViewTeamActivity: false,
+  canDelegateTeamActivity: false,
   isEnterprise: true,
   sidebarCollapsed: false,
   setSidebarCollapsed: () => {},
   mobileSidebarOpen: false,
   setMobileSidebarOpen: () => {},
+  isMobileConversationThread: false,
+  setIsMobileConversationThread: () => {},
   setCurrentWorkspace: () => {},
   createWorkspace: async () => ({ id: '', name: '', slug: '', role: 'OWNER', createdAt: '' }),
   refreshWorkspaces: async () => {},
@@ -82,6 +108,19 @@ export const WorkspaceContext = createContext<WorkspaceContextType>({
   myPresence: 'OFFLINE',
   workspaceUsage: null,
   refreshWorkspaceUsage: async () => {},
+  notifications: [],
+  unreadNotificationsCount: 0,
+  notificationsLoading: false,
+  notificationsHasMore: false,
+  badges: EMPTY_WORKSPACE_BADGES,
+  refreshNotifications: async () => {},
+  loadMoreNotifications: async () => {},
+  markNotificationRead: async () => {},
+  markAllNotificationsRead: async () => {},
+  refreshBadges: async () => {},
+  markControlCenterSeen: async () => {},
+  markConversationReadServer: async () => {},
+  markConversationUnreadServer: async () => {},
 });
 
 export const useWorkspace = () => useContext(WorkspaceContext);
@@ -173,11 +212,15 @@ export const WorkspacePreviewProvider: React.FC<WorkspacePreviewProviderProps> =
     userRole,
     actualRole: initialRole,
     isActualAdminOrOwner: initialRole === 'OWNER' || initialRole === 'ADMIN' || initialRole === 'MANAGER',
+    canViewTeamActivity: initialRole === 'OWNER',
+    canDelegateTeamActivity: initialRole === 'OWNER',
     isEnterprise: true,
     sidebarCollapsed,
     setSidebarCollapsed,
     mobileSidebarOpen,
     setMobileSidebarOpen,
+    isMobileConversationThread: false,
+    setIsMobileConversationThread: () => {},
     setCurrentWorkspace,
     createWorkspace: async () => defaultWorkspace,
     refreshWorkspaces: async () => {},
@@ -195,6 +238,19 @@ export const WorkspacePreviewProvider: React.FC<WorkspacePreviewProviderProps> =
     myPresence: 'ONLINE',
     workspaceUsage: null,
     refreshWorkspaceUsage: async () => {},
+    notifications: [],
+    unreadNotificationsCount: 0,
+    notificationsLoading: false,
+    notificationsHasMore: false,
+    badges: EMPTY_WORKSPACE_BADGES,
+    refreshNotifications: async () => {},
+    loadMoreNotifications: async () => {},
+    markNotificationRead: async () => {},
+    markAllNotificationsRead: async () => {},
+    refreshBadges: async () => {},
+    markControlCenterSeen: async () => {},
+    markConversationReadServer: async () => {},
+    markConversationUnreadServer: async () => {},
   };
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
@@ -210,7 +266,14 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
   const [isLoading, setIsLoading] = useState(true);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [isMobileConversationThread, setIsMobileConversationThread] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    if (pathname !== '/app/conversations' && isMobileConversationThread) {
+      setIsMobileConversationThread(false);
+    }
+  }, [pathname, isMobileConversationThread]);
   const createModalOpen = false;
   const setCreateModalOpen = (open: boolean) => {
     if (open && typeof window !== 'undefined') {
@@ -218,6 +281,7 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
     }
   };
   const [roleOverride, setRoleOverride] = useState<Role | null>(null);
+  const actualRole = currentWorkspace?.role || 'OWNER';
 
   // Élimine toute persistance résiduelle de prévisualisation dans localStorage
   useEffect(() => {
@@ -228,7 +292,6 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
 
   const setUserRole = (role: Role) => {
     // Règle stricte : un utilisateur ayant le rôle AGENT en base ne peut jamais s'élever en OWNER
-    const actualRole = currentWorkspace?.role || 'OWNER';
     if (actualRole === 'AGENT') return;
 
     // Prévisualisation purement volatile en mémoire (jamais persistée en localStorage)
@@ -240,29 +303,248 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
     activeViewedConvIdRef.current = conversationId;
   }, []);
 
-  const handleGlobalPulseEvent = useCallback((event: PulseEventData) => {
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('zadesk:pulse-event', { detail: event }));
-      notifyWorkspaceDataUpdated();
+  // État global persistant des notifications & pastilles de sidebar
+  const [notifications, setNotifications] = useState<WorkspaceNotificationItem[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsHasMore, setNotificationsHasMore] = useState(false);
+  const [badges, setBadges] = useState<WorkspaceBadgesSummary>(EMPTY_WORKSPACE_BADGES);
+  const badgeRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const refreshBadges = useCallback(async () => {
+    const wsId = currentWorkspace?.id;
+    if (!wsId || pathname?.startsWith('/app/onboarding')) return;
+    try {
+      const next = await agentApi.getBadges(wsId);
+      if (next) {
+        setBadges(next);
+        setUnreadNotificationsCount(Number(next.unreadNotificationsCount || 0));
+      }
+    } catch {}
+  }, [currentWorkspace?.id, pathname]);
+
+  const scheduleBadgesRefresh = useCallback(() => {
+    if (badgeRefreshTimerRef.current) clearTimeout(badgeRefreshTimerRef.current);
+    badgeRefreshTimerRef.current = setTimeout(() => {
+      void refreshBadges();
+    }, 250);
+  }, [refreshBadges]);
+
+  const refreshNotifications = useCallback(async () => {
+    const wsId = currentWorkspace?.id;
+    if (!wsId || pathname?.startsWith('/app/onboarding')) return;
+    setNotificationsLoading(true);
+    try {
+      const res = await agentApi.getNotifications(wsId, { limit: 30 });
+      setNotifications(res.notifications || []);
+      setUnreadNotificationsCount(res.unreadCount || 0);
+      setNotificationsHasMore(Boolean(res.hasMore));
+      setBadges((prev) => ({ ...prev, unreadNotificationsCount: res.unreadCount || 0 }));
+    } catch {
+    } finally {
+      setNotificationsLoading(false);
     }
-  }, []);
+  }, [currentWorkspace?.id, pathname]);
+
+  const loadMoreNotifications = useCallback(async () => {
+    const wsId = currentWorkspace?.id;
+    if (!wsId || notifications.length === 0 || !notificationsHasMore) return;
+    const oldest = notifications[notifications.length - 1]?.createdAt;
+    if (!oldest) return;
+    try {
+      const res = await agentApi.getNotifications(wsId, { limit: 30, beforeCreatedAt: oldest });
+      setNotifications((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const merged = [...prev];
+        for (const item of res.notifications || []) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      setNotificationsHasMore(Boolean(res.hasMore));
+    } catch {}
+  }, [currentWorkspace?.id, notifications, notificationsHasMore]);
+
+  const markNotificationRead = useCallback(
+    async (notificationId: string) => {
+      const wsId = currentWorkspace?.id;
+      if (!wsId || !notificationId) return;
+      // Optimiste immédiat
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notificationId ? { ...n, isRead: true, readAt: new Date().toISOString() } : n))
+      );
+      try {
+        const res = await agentApi.markNotificationRead(wsId, notificationId);
+        const nextCount = typeof res?.unreadCount === 'number' ? res.unreadCount : undefined;
+        if (nextCount !== undefined) {
+          setUnreadNotificationsCount(nextCount);
+          setBadges((prev) => ({ ...prev, unreadNotificationsCount: nextCount }));
+        }
+      } catch {
+        void refreshNotifications();
+      }
+    },
+    [currentWorkspace?.id, refreshNotifications]
+  );
+
+  const markAllNotificationsRead = useCallback(async () => {
+    const wsId = currentWorkspace?.id;
+    if (!wsId) return;
+    const nowIso = new Date().toISOString();
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true, readAt: n.readAt || nowIso })));
+    setUnreadNotificationsCount(0);
+    setBadges((prev) => ({ ...prev, unreadNotificationsCount: 0 }));
+    try {
+      await agentApi.markAllNotificationsRead(wsId);
+    } catch {
+      void refreshNotifications();
+    }
+  }, [currentWorkspace?.id, refreshNotifications]);
+
+  const markControlCenterSeen = useCallback(
+    async (upToCommitSeq?: string | null) => {
+      const wsId = currentWorkspace?.id;
+      if (!wsId) return;
+      try {
+        const nextBadge = await controlCenterApi.markSeen(wsId, upToCommitSeq || null);
+        if (nextBadge) {
+          setBadges((prev) => ({ ...prev, controlCenter: nextBadge }));
+        }
+      } catch {}
+    },
+    [currentWorkspace?.id]
+  );
+
+  const markConversationReadServer = useCallback(
+    async (conversationId: string, lastReadMessageId?: string | null) => {
+      const wsId = currentWorkspace?.id;
+      if (!wsId || !conversationId) return;
+      try {
+        const res = await agentApi.markConversationRead(wsId, conversationId, lastReadMessageId);
+        if (typeof res?.unreadConversationsCount === 'number') {
+          setBadges((prev) => ({ ...prev, unreadConversationsCount: res.unreadConversationsCount }));
+        }
+      } catch {}
+    },
+    [currentWorkspace?.id]
+  );
+
+  const markConversationUnreadServer = useCallback(
+    async (conversationId: string) => {
+      const wsId = currentWorkspace?.id;
+      if (!wsId || !conversationId) return;
+      try {
+        const res = await agentApi.markConversationUnread(wsId, conversationId);
+        if (typeof res?.unreadConversationsCount === 'number') {
+          setBadges((prev) => ({ ...prev, unreadConversationsCount: res.unreadConversationsCount }));
+        }
+      } catch {}
+    },
+    [currentWorkspace?.id]
+  );
+
+  useEffect(() => {
+    if (!currentWorkspace?.id || pathname?.startsWith('/app/onboarding')) {
+      setNotifications([]);
+      setUnreadNotificationsCount(0);
+      setBadges(EMPTY_WORKSPACE_BADGES);
+      return;
+    }
+    void refreshNotifications();
+    void refreshBadges();
+  }, [currentWorkspace?.id, pathname?.startsWith('/app/onboarding')]);
+
+  const handleGlobalPulseEvent = useCallback(
+    (event: PulseEventData) => {
+      if (event.type === 'NOTIFICATION_CREATED' && event.notification) {
+        const incoming = event.notification;
+        setNotifications((prev) => {
+          if (prev.some((n) => n.id === incoming.id)) return prev;
+          return [incoming, ...prev].slice(0, 100);
+        });
+        if (!incoming.isRead) {
+          setUnreadNotificationsCount((c) => c + 1);
+          setBadges((prev) => ({
+            ...prev,
+            unreadNotificationsCount: prev.unreadNotificationsCount + 1,
+          }));
+        }
+      } else if (event.type === 'NOTIFICATION_READ' && event.notificationId) {
+        setNotifications((prev) =>
+          prev.map((n) =>
+            n.id === event.notificationId ? { ...n, isRead: true, readAt: new Date().toISOString() } : n
+          )
+        );
+        if (typeof event.unreadCount === 'number') {
+          setUnreadNotificationsCount(event.unreadCount);
+          setBadges((prev) => ({ ...prev, unreadNotificationsCount: event.unreadCount! }));
+        }
+      } else if (event.type === 'NOTIFICATION_READ_ALL') {
+        const nowIso = new Date().toISOString();
+        setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true, readAt: n.readAt || nowIso })));
+        setUnreadNotificationsCount(0);
+        setBadges((prev) => ({ ...prev, unreadNotificationsCount: 0 }));
+      } else if (event.type === 'CONVERSATION_READ_UPDATED') {
+        if (typeof event.unreadConversationsCount === 'number') {
+          setBadges((prev) => ({
+            ...prev,
+            unreadConversationsCount: event.unreadConversationsCount!,
+          }));
+        } else {
+          scheduleBadgesRefresh();
+        }
+      } else if (event.type === 'CONTROL_CENTER_BADGE_UPDATED') {
+        if (event.badge) {
+          setBadges((prev) => ({ ...prev, controlCenter: event.badge }));
+        } else {
+          scheduleBadgesRefresh();
+        }
+      } else if (
+        event.type === 'PULSE_MESSAGE_CREATED' ||
+        event.type === 'PULSE_CONVERSATION_CREATED' ||
+        event.type === 'CONVERSATION_ASSIGNED' ||
+        event.type === 'CONVERSATION_REASSIGNED' ||
+        event.type === 'CONVERSATION_SHARED' ||
+        event.type === 'CONVERSATION_UNASSIGNED' ||
+        event.type === 'PULSE_CONVERSATION_UPDATED'
+      ) {
+        scheduleBadgesRefresh();
+      }
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('zadesk:pulse-event', { detail: event }));
+        if (event.type !== 'CONVERSATION_TYPING') {
+          notifyWorkspaceDataUpdated();
+        }
+      }
+    },
+    [scheduleBadgesRefresh]
+  );
 
   const handleGlobalPulseSync = useCallback(async () => {
+    // Récupération fiable depuis PostgreSQL après chaque reconnexion SSE (zéro perte silencieuse)
+    await Promise.all([refreshNotifications(), refreshBadges()]);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('zadesk:pulse-sync'));
       notifyWorkspaceDataUpdated();
     }
-  }, []);
+  }, [refreshNotifications, refreshBadges]);
 
   const shouldSuppressGlobalToast = useCallback(
     (event: PulseEventData) => {
-      if (typeof document === 'undefined') return false;
-      if (document.hidden) return false;
+      if (typeof document === 'undefined' || document.hidden) return false;
+      const notif = event.notification;
+      if (!notif) return false;
+
+      // Ne masque un toast que si l'utilisateur est déjà en train de lire EXACTEMENT cette conversation
       if (
         pathname === '/app/conversations' &&
-        event.type === 'PULSE_MESSAGE_CREATED' &&
-        event.conversationId &&
-        activeViewedConvIdRef.current === event.conversationId
+        notif.type === 'CONVERSATION_MESSAGE' &&
+        notif.conversationId &&
+        activeViewedConvIdRef.current === notif.conversationId
       ) {
         return true;
       }
@@ -286,6 +568,7 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
 
   // Détection automatique de présence multi-onglets (Heartbeat 30s + activité utilisateur + sendBeacon à la fermeture)
   const [myPresence, setMyPresence] = useState<PresenceState>('OFFLINE');
+  const myPresenceRef = useRef<PresenceState>('OFFLINE');
   const [workspaceUsage, setWorkspaceUsage] = useState<WorkspaceUsageSummary | null>(null);
   const lastActivityAtRef = useRef<number>(Date.now());
   const tabIdRef = useRef<string>('');
@@ -350,9 +633,13 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
     const markActivity = () => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
+      const wasAway = myPresenceRef.current === 'AWAY';
       if (now - lastActivityRecorded > 3000) {
         lastActivityRecorded = now;
         lastActivityAtRef.current = now;
+        if (wasAway) {
+          sendHeartbeat(false);
+        }
       }
     };
 
@@ -374,6 +661,7 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
           idleMs,
         });
         if (res?.presence?.state) {
+          myPresenceRef.current = res.presence.state;
           setMyPresence(res.presence.state);
         }
       } catch {}
@@ -389,14 +677,12 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        lastActivityAtRef.current = Date.now();
-        lastActivityRecorded = lastActivityAtRef.current;
+        // Ne pas réinitialiser artificiellement lastActivityAtRef : conserver l'idleMs réel jusqu'à une interaction humaine
         sendHeartbeat(true);
       }
     };
 
     const handleOnline = () => {
-      lastActivityAtRef.current = Date.now();
       sendHeartbeat(true);
     };
 
@@ -543,7 +829,14 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
     try {
       const wsRes = await apiRequest<{ workspaces: Workspace[] }>('/workspaces');
       const list = wsRes.data?.workspaces || wsRes.workspaces || [];
-      if (list.length > 0) setWorkspaces(list);
+      if (list.length > 0) {
+        setWorkspaces(list);
+        setCurrentWorkspaceState((prev) => {
+          if (!prev) return list[0];
+          const updated = list.find((w: Workspace) => w.id === prev.id);
+          return updated || list[0];
+        });
+      }
     } catch (e) {}
   };
 
@@ -561,11 +854,22 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
 
   // Règle de sécurité : Un AGENT en base reste strictement AGENT.
   // Seul un OWNER, ADMIN ou MANAGER peut prévisualiser la vue AGENT.
-  const actualRole = currentWorkspace?.role || 'OWNER';
   const isActualAdminOrOwner = actualRole === 'OWNER' || actualRole === 'ADMIN' || actualRole === 'MANAGER';
   const userRole: Role = isActualAdminOrOwner
     ? (roleOverride === 'AGENT' ? 'AGENT' : actualRole)
     : 'AGENT';
+
+  const canViewTeamActivity =
+    userRole !== 'AGENT' &&
+    Boolean(
+      actualRole === 'OWNER' ||
+        currentWorkspace?.effectivePermissions?.canViewTeamActivity ||
+        currentWorkspace?.delegatedPermissions?.includes('team_activity:view')
+    );
+
+  const canDelegateTeamActivity =
+    userRole === 'OWNER' &&
+    Boolean(actualRole === 'OWNER' || currentWorkspace?.effectivePermissions?.canDelegateTeamActivity);
 
   return (
     <WorkspaceContext.Provider
@@ -578,11 +882,15 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
         userRole,
         actualRole,
         isActualAdminOrOwner,
+        canViewTeamActivity,
+        canDelegateTeamActivity,
         isEnterprise: true,
         sidebarCollapsed,
         setSidebarCollapsed,
         mobileSidebarOpen,
         setMobileSidebarOpen,
+        isMobileConversationThread,
+        setIsMobileConversationThread,
         setCurrentWorkspace,
         createWorkspace,
         refreshWorkspaces,
@@ -600,6 +908,19 @@ export const WorkspaceProvider = ({ children }: { children: React.ReactNode }) =
         myPresence,
         workspaceUsage,
         refreshWorkspaceUsage,
+        notifications,
+        unreadNotificationsCount,
+        notificationsLoading,
+        notificationsHasMore,
+        badges,
+        refreshNotifications,
+        loadMoreNotifications,
+        markNotificationRead,
+        markAllNotificationsRead,
+        refreshBadges,
+        markControlCenterSeen,
+        markConversationReadServer,
+        markConversationUnreadServer,
       }}
     >
       {children}

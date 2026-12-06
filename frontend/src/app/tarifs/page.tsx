@@ -47,7 +47,7 @@ const PLANS: PlanItem[] = [
       "1 agent connecté (propriétaire)",
       "1 établissement principal",
       "Espace public d'entreprise vérifié",
-      "Messagerie web directe Zadesk sans compte client",
+      "Messagerie web directe Zalisk sans compte client",
       "Chat instantané sans compte ni application pour le client",
       "Boîte de réception partagée & historique des échanges",
       "Attribution manuelle des conversations",
@@ -67,7 +67,7 @@ const PLANS: PlanItem[] = [
       "1 à 2 agents connectés",
       "1 établissement principal",
       "Espace public de l'entreprise",
-      "Messagerie web Zadesk haute réactivité",
+      "Messagerie web Zalisk haute réactivité",
       "Chat instantané sans compte ni application pour le client",
       "Boîte partagée & historique des échanges unifié",
       "Attribution manuelle & organisation d'équipe",
@@ -90,7 +90,7 @@ const PLANS: PlanItem[] = [
     features: [
       "Jusqu'à 5 agents avec rôles spécialisés (Admin, Manager, Agent)",
       "Gestion multi-établissements (jusqu'à 3 agences physiques)",
-      "Messagerie Zadesk haute disponibilité",
+      "Messagerie Zalisk haute disponibilité",
       "Routage intelligent et prioritaire par compétences",
       "Mesure d'activité et charge des agents en temps réel",
       "IA connectée aux documents et catalogues (En préparation)",
@@ -113,7 +113,7 @@ const PLANS: PlanItem[] = [
       "Gestion des rôles et permissions d'équipe sur-mesure",
       "SLA personnalisés et garantis (En préparation)",
       "Intégration API personnalisée (En préparation)",
-      "Responsable de compte Zadesk dédié (Prestation humaine)",
+      "Responsable de compte Zalisk dédié (Prestation humaine)",
       "Formation complète des équipes sur site ou à distance (Prestation humaine)",
       "Étude personnalisée d'intégration avec vos outils tiers (Prestation humaine)",
     ],
@@ -177,7 +177,7 @@ interface FaqItem {
 const FAQS: FaqItem[] = [
   {
     question: "Puis-je changer d'offre ou résilier à tout moment ?",
-    answer: "Absolument. Tous les forfaits payants Zadesk sont souscrits sur une base mensuelle sans engagement de durée. Vous pouvez changer de formule, ajouter des sièges ou résilier à chaque fin d'échéance mensuelle directement depuis vos paramètres.",
+    answer: "Absolument. Tous les forfaits payants Zalisk sont souscrits sur une base mensuelle sans engagement de durée. Vous pouvez changer de formule, ajouter des sièges ou résilier à chaque fin d'échéance mensuelle directement depuis vos paramètres.",
   },
   {
     question: "Comment fonctionne l'offre Découverte à 0 FCFA ?",
@@ -237,7 +237,7 @@ export default function TarifsPage() {
       <header className="sticky top-0 z-50 w-full bg-white/90 backdrop-blur-xl border-b border-slate-200/80 transition-all">
         <div className="max-w-7xl mx-auto px-6 sm:px-10 lg:px-16 h-18 sm:h-20 flex items-center justify-between">
           
-          <Link href="/" className="flex items-center gap-2 group cursor-pointer" aria-label="Accueil Zadesk">
+          <Link href="/" className="flex items-center gap-2 group cursor-pointer" aria-label="Accueil Zalisk">
             <Logo size="md" isDark={false} />
           </Link>
 

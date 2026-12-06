@@ -4,8 +4,8 @@ import { WorkspaceProvider } from '@/components/workspace/WorkspaceContext';
 import AppShell from '@/components/workspace/AppShell';
 
 export const metadata: Metadata = {
-  title: 'Workspace Entreprise | Zadesk SAV',
-  description: "Interface de gestion SAV B2B, WhatsApp & IA d'entreprise Zadesk",
+  title: 'Workspace Entreprise | Zalisk SAV',
+  description: "Interface de gestion SAV B2B, WhatsApp & IA d'entreprise Zalisk",
 };
 
 export default function WorkspaceLayout({

@@ -14,7 +14,7 @@ export const Logo: React.FC<LogoProps> = ({
   isDark = false,
   size = "md",
   showText = true,
-  brandName = "Zadesk",
+  brandName = "Zalisk",
 }) => {
   const iconSizes = {
     sm: "w-7 h-7",

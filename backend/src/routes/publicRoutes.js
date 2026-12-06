@@ -7,14 +7,20 @@ import {
   sendPublicChatMessage,
   getPublicChatMessages,
   getPublicChatAttachment,
+  postPublicChatTyping,
+  streamPublicChat,
   getPublicPushVapidKey,
   subscribePublicPush,
   unsubscribePublicPush,
   savePublicNotificationEmail,
 } from "../controllers/publicCompanyController.js";
-import { publicDirectoryRateLimiter } from "../middleware/rateLimiter.js";
+import { publicDirectoryRateLimiter, publicTypingRateLimiter } from "../middleware/rateLimiter.js";
 
 const router = Router();
+
+// Ephemeral real-time endpoints mounted BEFORE the global public directory limiter
+router.get("/companies/:slug/chat/:conversationId/stream", streamPublicChat);
+router.post("/companies/:slug/chat/:conversationId/typing", publicTypingRateLimiter, postPublicChatTyping);
 
 // Apply distributed public directory rate limiter to prevent scraping and cache exhaustion
 router.use(publicDirectoryRateLimiter);

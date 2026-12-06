@@ -2,6 +2,7 @@ import { createTicketWorker } from "./ticketWorker.js";
 import { createNotificationWorker } from "./notificationWorker.js";
 import { createMaintenanceWorker } from "./maintenanceWorker.js";
 import { createMetricsWorker } from "./metricsWorker.js";
+import { relayAllPendingAuditEvents } from "../services/auditRelayService.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../utils/logger.js";
 
@@ -23,6 +24,11 @@ async function startWorkers() {
 
     // Wait for all workers to be fully ready
     await Promise.all(workers.map((w) => w.waitUntilReady()));
+
+    // Relais initial des événements d'audit restés en attente avant crash/redémarrage
+    relayAllPendingAuditEvents().catch((err) => {
+      logger.warn(`[Zadesk:WorkerRunner] Relais audit initial échoué: ${err.message}`);
+    });
 
     logger.info(`[Zadesk:WorkerRunner] ${workers.length} workers BullMQ actifs et prêts à consommer les tâches.`);
   } catch (err) {

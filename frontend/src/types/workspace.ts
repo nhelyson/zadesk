@@ -8,6 +8,11 @@ export interface Workspace {
   name: string;
   slug: string;
   role: Role;
+  delegatedPermissions?: string[];
+  effectivePermissions?: {
+    canViewTeamActivity: boolean;
+    canDelegateTeamActivity: boolean;
+  };
   description?: string | null;
   category?: string | null;
   logoUrl?: string | null;
@@ -281,12 +286,23 @@ export interface AgentTicket {
   customerName: string;
   customerPhone?: string;
   customerEmail?: string;
+  conversationId?: string | null;
+  conversation?: {
+    id: string;
+    status: string;
+    channel?: string;
+  } | null;
   dueAt?: string;
+  slaDueAt?: string | null;
   resolvedAt?: string;
   closedAt?: string;
+  assignedAgentId?: string | null;
   assignedAgent?: {
     id: string;
-    userId: string;
+    userId?: string;
+    firstName?: string | null;
+    lastName?: string | null;
+    email?: string;
     user?: {
       id: string;
       firstName?: string;
@@ -301,6 +317,17 @@ export interface AgentTicket {
     accessLevel: 'READ_ONLY' | 'CONTRIBUTE';
     expiresAt?: string;
     createdAt: string;
+    agent?: {
+      id?: string;
+      firstName?: string | null;
+      lastName?: string | null;
+      email?: string;
+    };
+    sharedBy?: {
+      firstName?: string | null;
+      lastName?: string | null;
+      email?: string;
+    };
     sharedWithAgent?: {
       user?: {
         firstName?: string;
@@ -316,9 +343,16 @@ export interface AgentTicket {
   }>;
   activities?: Array<{
     id: string;
-    action: string;
+    type?: string;
+    action?: string;
+    content?: string;
     details?: any;
     createdAt: string;
+    author?: {
+      firstName?: string | null;
+      lastName?: string | null;
+      email?: string;
+    } | null;
     user?: {
       firstName?: string;
       lastName?: string;
@@ -329,12 +363,28 @@ export interface AgentTicket {
   updatedAt: string;
 }
 
+export interface ConversationAttachment {
+  id: string;
+  name: string;
+  fileName?: string;
+  size: number;
+  type?: string;
+  isImage: boolean;
+  url?: string;
+}
+
+export interface ConversationReplyTo {
+  id: string;
+  senderName: string;
+  preview: string;
+}
+
 export interface AgentConversationItem {
   id: string;
   customerName: string;
   customerPhone?: string;
   customerEmail?: string;
-  status: 'OPEN' | 'ASSIGNED' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
+  status: 'ACTIVE' | 'OPEN' | 'ASSIGNED' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
   category?: string;
   externalChannel?: string;
   ticketId?: string;
@@ -344,6 +394,15 @@ export interface AgentConversationItem {
     title: string;
     status: string;
   } | null;
+  tickets?: Array<{
+    id: string;
+    reference: string;
+    title: string;
+    status: string;
+    priority?: string;
+    assignedAgentId?: string | null;
+  }>;
+  assignedAgentId?: string | null;
   assignedAgent?: {
     id: string;
     firstName?: string | null;
@@ -355,16 +414,48 @@ export interface AgentConversationItem {
       email: string;
     };
   } | null;
+  shares?: Array<{
+    id: string;
+    agentId: string;
+    accessLevel: 'READ_ONLY' | 'CONTRIBUTE';
+    expiresAt?: string | null;
+    agent?: {
+      id: string;
+      firstName?: string | null;
+      lastName?: string | null;
+      email?: string | null;
+    };
+  }>;
+  assignments?: Array<{
+    id: string;
+    previousAgentId?: string | null;
+    newAgentId?: string | null;
+    reason?: string | null;
+    createdAt: string;
+    previousAgent?: { id: string; firstName?: string | null; lastName?: string | null } | null;
+    newAgent?: { id: string; firstName?: string | null; lastName?: string | null } | null;
+    assignedBy?: { id: string; firstName?: string | null; lastName?: string | null } | null;
+  }>;
   messages: Array<{
     id: string;
-    senderType: 'CUSTOMER' | 'AGENT' | 'AI' | 'INTERNAL_NOTE';
+    senderId?: string | null;
+    senderType: 'CUSTOMER' | 'AGENT' | 'AGENT_REPLY' | 'AI' | 'INTERNAL_NOTE';
     senderName?: string;
     content: string;
+    attachments?: ConversationAttachment[];
+    replyTo?: ConversationReplyTo | null;
     isInternalNote: boolean;
     createdAt: string;
   }>;
   lastMessage?: string;
   lastMessageAt?: string;
+  hasMoreMessages?: boolean;
+  totalMessagesCount?: number;
+  customerTyping?: {
+    isTyping: boolean;
+    customerName?: string;
+    startedAt?: number;
+  };
   isShared?: boolean;
   myAccessLevel?: 'READ_ONLY' | 'CONTRIBUTE';
   createdAt: string;
@@ -374,6 +465,8 @@ export interface AgentConversationItem {
 export interface AgentProfileData {
   id: string;
   availability: AvailabilityState;
+  autoAssignmentEnabled?: boolean;
+  lastAssignedAt?: string | null;
   presence?: PresenceState;
   presenceInfo?: {
     state: PresenceState;

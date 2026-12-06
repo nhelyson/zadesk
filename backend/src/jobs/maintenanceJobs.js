@@ -2,6 +2,8 @@ import { queueManager, QUEUE_NAMES } from "../queues/queueManager.js";
 
 export const MAINTENANCE_JOB_TYPES = {
   CLEANUP_EXPIRED: "maintenance:cleanup_expired",
+  AUDIT_RELAY_PENDING: "audit:relay_pending",
+  PRESENCE_PROCESS_EXPIRATIONS: "presence:process_expirations",
 };
 
 /**
@@ -123,6 +125,72 @@ export async function scheduleRecurringDowngradeProcessor({ intervalMs = 60000 }
         repeat: { every: intervalMs },
         jobId: "recurring-downgrade-processor",
         attempts: 2,
+      }
+    );
+  }
+}
+
+/**
+ * Enregistre le planificateur récurrent BullMQ pour le relais durable des événements d'audit (Control Center V3).
+ */
+export async function scheduleRecurringAuditRelay({ intervalMs = 10000 } = {}) {
+  const queue = queueManager.getQueue(QUEUE_NAMES.MAINTENANCE);
+
+  if (typeof queue.upsertJobScheduler === "function") {
+    return queue.upsertJobScheduler(
+      "recurring-audit-relay",
+      { every: intervalMs },
+      {
+        name: MAINTENANCE_JOB_TYPES.AUDIT_RELAY_PENDING,
+        data: { triggeredBy: "scheduled_audit_relay" },
+        opts: {
+          attempts: 1,
+          removeOnComplete: { count: 20 },
+          removeOnFail: { count: 50 },
+        },
+      }
+    );
+  } else {
+    return queue.add(
+      MAINTENANCE_JOB_TYPES.AUDIT_RELAY_PENDING,
+      { triggeredBy: "scheduled_audit_relay" },
+      {
+        repeat: { every: intervalMs },
+        jobId: "recurring-audit-relay",
+        attempts: 1,
+      }
+    );
+  }
+}
+
+/**
+ * Enregistre le planificateur récurrent BullMQ pour la détection atomique des expirations de présence (ZSET Lua).
+ */
+export async function scheduleRecurringPresenceExpiration({ intervalMs = 30000 } = {}) {
+  const queue = queueManager.getQueue(QUEUE_NAMES.MAINTENANCE);
+
+  if (typeof queue.upsertJobScheduler === "function") {
+    return queue.upsertJobScheduler(
+      "recurring-presence-expirations",
+      { every: intervalMs },
+      {
+        name: MAINTENANCE_JOB_TYPES.PRESENCE_PROCESS_EXPIRATIONS,
+        data: { triggeredBy: "scheduled_presence_expiration" },
+        opts: {
+          attempts: 1,
+          removeOnComplete: { count: 20 },
+          removeOnFail: { count: 50 },
+        },
+      }
+    );
+  } else {
+    return queue.add(
+      MAINTENANCE_JOB_TYPES.PRESENCE_PROCESS_EXPIRATIONS,
+      { triggeredBy: "scheduled_presence_expiration" },
+      {
+        repeat: { every: intervalMs },
+        jobId: "recurring-presence-expirations",
+        attempts: 1,
       }
     );
   }

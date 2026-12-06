@@ -34,10 +34,10 @@ export function HowItWorksPublic() {
           <span>Simple, Gratuit & Sans Inscription</span>
         </div>
         <h2 className="text-2xl sm:text-4xl font-black text-slate-900 tracking-tight">
-          Comment fonctionne Zadesk ?
+          Comment fonctionne Zalisk ?
         </h2>
         <p className="text-sm sm:text-base text-slate-600 mt-3 leading-relaxed">
-          Zadesk est le point d&apos;accès central qui vous met en relation directe avec le service client officiel des entreprises.
+          Zalisk est le point d&apos;accès central qui vous met en relation directe avec le service client officiel des entreprises.
         </p>
       </div>
 

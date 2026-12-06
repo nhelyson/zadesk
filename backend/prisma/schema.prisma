@@ -110,9 +110,12 @@ model User {
   createdTickets           Ticket[]              @relation("CreatedTickets")
   receivedTicketShares     TicketShare[]         @relation("ReceivedTicketShares")
   createdTicketShares      TicketShare[]         @relation("CreatedTicketShares")
-  prevAssignments          TicketAssignment[]    @relation("PrevAgentAssignments")
-  newAssignments           TicketAssignment[]    @relation("NewAgentAssignments")
-  madeAssignments          TicketAssignment[]    @relation("AssignedByAssignments")
+  prevAssignments          TicketAssignment[]       @relation("PrevAgentAssignments")
+  newAssignments           TicketAssignment[]       @relation("NewAgentAssignments")
+  madeAssignments          TicketAssignment[]       @relation("AssignedByAssignments")
+  prevConvAssignments      ConversationAssignment[] @relation("PrevConvAgentAssignments")
+  newConvAssignments       ConversationAssignment[] @relation("NewConvAgentAssignments")
+  madeConvAssignments      ConversationAssignment[] @relation("AssignedByConvAssignments")
   ticketActivities         TicketActivity[]
   assignedConversations    Conversation[]        @relation("AssignedConversations")
   messages                 ConversationMessage[]
@@ -120,6 +123,10 @@ model User {
   createdConvShares        ConversationShare[]   @relation("CreatedConversationShares")
   pushSubscriptions        PushSubscription[]
   auditLogs                AuditLog[]
+  acknowledgedAuditAlerts  AuditAlertAcknowledgement[] @relation("AcknowledgedAuditAlerts")
+  workspaceNotifications   WorkspaceNotification[]     @relation("ReceivedWorkspaceNotifications")
+  conversationReadStates   ConversationReadState[]
+  controlCenterReadCursors ControlCenterReadCursor[]
   onboardingDraft          OnboardingDraft?
 
   // Facturation
@@ -155,22 +162,28 @@ model Workspace {
   supportCategories Json?
   brandColor        String?
   brandPalette      Json?
-  cannedResponses   Json?
-  businessHours     Json?
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
+  cannedResponses      Json?
+  businessHours        Json?
+  lastAuditSeq         BigInt       @default(0)
+  auditRetentionConfig Json?
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
 
-  memberships       Membership[]
-  invitations       WorkspaceInvitation[]
-  whatsAppConnection WhatsAppConnection?
-  agentProfiles     AgentProfile[]
-  skills            Skill[]
-  tickets           Ticket[]
-  conversations     Conversation[]
-  pushSubscriptions PushSubscription[]
-  auditLogs         AuditLog[]
-  outboxEvents      OutboxEvent[]
-  establishments    Establishment[]
+  memberships          Membership[]
+  invitations          WorkspaceInvitation[]
+  whatsAppConnection   WhatsAppConnection?
+  agentProfiles        AgentProfile[]
+  skills               Skill[]
+  tickets              Ticket[]
+  conversations        Conversation[]
+  pushSubscriptions    PushSubscription[]
+  auditLogs            AuditLog[]
+  alertAcknowledgements  AuditAlertAcknowledgement[]
+  workspaceNotifications WorkspaceNotification[]
+  conversationReadStates ConversationReadState[]
+  controlCenterCursors   ControlCenterReadCursor[]
+  outboxEvents         OutboxEvent[]
+  establishments       Establishment[]
 
   // Facturation
   subscription             Subscription?
@@ -248,15 +261,16 @@ model OutboxEvent {
 }
 
 model Membership {
-  id              String           @id @default(cuid())
-  userId          String
-  workspaceId     String
-  role            Role             @default(AGENT)
-  status          MembershipStatus @default(ACTIVE)
-  suspendedAt     DateTime?
-  suspendedReason String?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @default(now()) @updatedAt
+  id                   String           @id @default(cuid())
+  userId               String
+  workspaceId          String
+  role                 Role             @default(AGENT)
+  status               MembershipStatus @default(ACTIVE)
+  delegatedPermissions String[]         @default([])
+  suspendedAt          DateTime?
+  suspendedReason      String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @default(now()) @updatedAt
 
   user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -272,6 +286,7 @@ model Session {
   id           String   @id @default(cuid())
   sessionToken String   @unique
   userId       String
+  authMethod   String?
   expiresAt    DateTime
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
@@ -360,6 +375,7 @@ model AgentProfile {
   availability          AgentAvailability @default(AVAILABLE)
   maxCapacity           Int               @default(10)
   autoAssignmentEnabled Boolean           @default(true)
+  lastAssignedAt        DateTime?
   title                 String?           @default("Agent SAV")
   phone                 String?
   notificationEmail     Boolean           @default(true)
@@ -524,13 +540,35 @@ model Conversation {
 
   messages        ConversationMessage[]
   shares          ConversationShare[]
+  assignments     ConversationAssignment[]
   tickets         Ticket[]
   pushSubscriptions PushSubscription[]
+  readStates      ConversationReadState[]
 
   @@index([workspaceId])
   @@index([workspaceId, assignedAgentId])
   @@index([workspaceId, status])
+  @@index([workspaceId, status, assignedAgentId])
   @@map("conversations")
+}
+
+model ConversationAssignment {
+  id              String       @id @default(cuid())
+  conversationId  String
+  previousAgentId String?
+  newAgentId      String?
+  assignedById    String?
+  reason          String?
+  createdAt       DateTime     @default(now())
+
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  previousAgent   User?        @relation("PrevConvAgentAssignments", fields: [previousAgentId], references: [id], onDelete: SetNull)
+  newAgent        User?        @relation("NewConvAgentAssignments", fields: [newAgentId], references: [id], onDelete: SetNull)
+  assignedBy      User?        @relation("AssignedByConvAssignments", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@index([conversationId])
+  @@index([conversationId, createdAt])
+  @@map("conversation_assignments")
 }
 
 model ConversationMessage {
@@ -557,6 +595,7 @@ model ConversationShare {
   agentId        String
   sharedById     String
   accessLevel    ShareAccessLevel @default(READ_ONLY)
+  expiresAt      DateTime?
   createdAt      DateTime         @default(now())
 
   conversation   Conversation     @relation(fields: [conversationId], references: [id], onDelete: Cascade)
@@ -600,24 +639,174 @@ model SystemSetting {
   @@map("system_settings")
 }
 
+enum AuditActorType {
+  HUMAN
+  SYSTEM
+  WORKER
+  WEBHOOK
+}
+
+enum AuditCategory {
+  AUTH
+  PRESENCE
+  CONVERSATION
+  TICKET
+  TEAM
+  SECURITY
+  BILLING
+  SETTINGS
+  SYSTEM
+}
+
+enum AuditSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum AuditRetentionClass {
+  OPERATIONAL
+  SENSITIVE
+}
+
+enum AuditBroadcastStatus {
+  PENDING
+  PUBLISHED
+}
+
 model AuditLog {
-  id          String    @id @default(cuid())
-  workspaceId String
-  userId      String?
-  action      String    // TICKET_ASSIGNED, TICKET_REASSIGNED, TICKET_SHARED, STATUS_CHANGED, NOTE_ADDED
-  entityType  String    // TICKET, CONVERSATION, AGENT_PROFILE
-  entityId    String
-  details     Json?
-  ipAddress   String?
-  createdAt   DateTime  @default(now())
+  id                 String               @id @default(cuid())
+  seq                BigInt               @default(autoincrement())
+  commitSeq          BigInt?
+  workspaceId        String
+  userId             String?
+  actorType          AuditActorType       @default(HUMAN)
+  category           AuditCategory        @default(SYSTEM)
+  action             String
+  entityType         String
+  entityId           String
+  severity           AuditSeverity        @default(INFO)
+  retentionClass     AuditRetentionClass  @default(OPERATIONAL)
+  source             String?
+  previousValue      Json?
+  newValue           Json?
+  details            Json?
+  ipAddress          String?
+  userAgent          String?
+  idempotencyKey     String?
+  broadcastStatus    AuditBroadcastStatus @default(PENDING)
+  broadcastAttempts  Int                  @default(0)
+  broadcastedAt      DateTime?
+  lastBroadcastError String?
+  expiresAt          DateTime             @default(dbgenerated("(NOW() + interval '365 days')"))
+  createdAt          DateTime             @default(now())
 
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  workspace          Workspace            @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user               User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  acknowledgement    AuditAlertAcknowledgement?
 
+  @@unique([workspaceId, idempotencyKey])
+  @@unique([workspaceId, commitSeq])
   @@index([workspaceId])
-  @@index([workspaceId, entityType, entityId])
+  @@index([workspaceId, seq(sort: Desc)])
+  @@index([workspaceId, createdAt(sort: Desc)])
+  @@index([workspaceId, category, createdAt(sort: Desc)])
+  @@index([workspaceId, severity, createdAt(sort: Desc)])
+  @@index([workspaceId, userId, createdAt(sort: Desc)])
+  @@index([workspaceId, entityType, entityId, createdAt(sort: Desc)])
+  @@index([expiresAt])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+model AuditAlertAcknowledgement {
+  id               String    @id @default(cuid())
+  workspaceId      String
+  auditLogId       String    @unique
+  acknowledgedById String?
+  note             String?
+  acknowledgedAt   DateTime  @default(now())
+
+  workspace        Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  auditLog         AuditLog  @relation(fields: [auditLogId], references: [id], onDelete: Cascade)
+  acknowledgedBy   User?     @relation("AcknowledgedAuditAlerts", fields: [acknowledgedById], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, acknowledgedAt(sort: Desc)])
+  @@map("audit_alert_acknowledgements")
+}
+
+// ====================================================
+// SYSTÈME GLOBAL DE NOTIFICATIONS & ÉTATS DE LECTURE
+// ====================================================
+
+model WorkspaceNotification {
+  id             String    @id @default(cuid())
+  workspaceId    String
+  userId         String
+  type           String
+  category       String    @default("CONVERSATION")
+  severity       String    @default("INFO")
+  title          String
+  body           String?
+  actorUserId    String?
+  actorName      String?
+  entityType     String?
+  entityId       String?
+  conversationId String?
+  ticketId       String?
+  auditLogId     String?
+  pulseNodeId    String?
+  actionUrl      String?
+  requiresToast  Boolean   @default(false)
+  dedupeKey      String?
+  metadata       Json?
+  isRead         Boolean   @default(false)
+  readAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user           User      @relation("ReceivedWorkspaceNotifications", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId, dedupeKey])
+  @@index([workspaceId, userId, createdAt(sort: Desc)])
+  @@index([workspaceId, userId, isRead, createdAt(sort: Desc)])
+  @@index([conversationId])
+  @@map("workspace_notifications")
+}
+
+model ConversationReadState {
+  id                String       @id @default(cuid())
+  workspaceId       String
+  userId            String
+  conversationId    String
+  lastReadAt        DateTime     @default(now())
+  lastReadMessageId String?
+  markedUnread      Boolean      @default(false)
+  updatedAt         DateTime     @updatedAt
+
+  workspace         Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation      Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, conversationId])
+  @@index([workspaceId, userId])
+  @@index([conversationId])
+  @@map("conversation_read_states")
+}
+
+model ControlCenterReadCursor {
+  id                String    @id @default(cuid())
+  workspaceId       String
+  userId            String
+  lastSeenCommitSeq BigInt    @default(0)
+  updatedAt         DateTime  @updatedAt
+
+  workspace         Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([workspaceId])
+  @@map("control_center_read_cursors")
 }
 
 enum EstablishmentType {

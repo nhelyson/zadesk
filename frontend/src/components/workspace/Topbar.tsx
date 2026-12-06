@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Menu,
   Search,
@@ -19,6 +20,7 @@ import {
   BellOff,
 } from 'lucide-react';
 import { useWorkspace } from './WorkspaceContext';
+import { NotificationCenter } from './NotificationCenter';
 import { authApi, agentApi } from '@/lib/api';
 import {
   isWebPushSupported,
@@ -38,10 +40,12 @@ const routeTitleMap: Record<string, string> = {
   '/app/ai': 'Automatisation',
   '/app/knowledge': 'Base de connaissances',
   '/app/whatsapp': 'Canal WhatsApp',
+  '/app/control-center': 'Centre de contrôle',
   '/app/analytics': 'Statistiques',
   '/app/billing': 'Abonnement & Facturation',
   '/app/settings': 'Paramètres',
   '/app/agent/profile': 'Mon profil Agent',
+  '/app/design-system': 'Design System',
 };
 
 export interface TopbarProps {
@@ -66,6 +70,7 @@ export const Topbar: React.FC<TopbarProps> = ({ activePathOverride }) => {
 
   const [profileOpen, setProfileOpen] = useState(false);
   const profileRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = useReducedMotion();
 
   const [pushSupported, setPushSupported] = useState(false);
   const [pushSubscribed, setPushSubscribed] = useState(false);
@@ -155,43 +160,46 @@ export const Topbar: React.FC<TopbarProps> = ({ activePathOverride }) => {
 
   return (
     <header
-      className="h-14 bg-white/95 backdrop-blur-md border-b border-[#E5E4DF] px-3 sm:px-6 flex items-center justify-between sticky top-0 z-30 select-none shrink-0"
+      className="h-[52px] zalisk-chrome-glass md:rounded-tl-[22px] px-3.5 sm:px-6 md:pl-6 flex items-center justify-between sticky top-0 z-20 select-none shrink-0"
       style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
     >
-      {/* Gauche : Hamburger mobile + Titre sobre */}
-      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+      {/* Gauche : Hamburger mobile + Titre optique */}
+      <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
           onClick={() => setMobileSidebarOpen(true)}
-          className="md:hidden w-10 h-10 -ml-1 flex items-center justify-center text-slate-600 hover:text-[#0D1B3D] rounded-lg hover:bg-[#F4F3EF] active:scale-95 transition-all cursor-pointer touch-manipulation shrink-0"
+          className="md:hidden w-9 h-9 -ml-1 flex items-center justify-center text-slate-600 hover:text-[#0D1B3D] rounded-xl hover:bg-white/80 active:scale-95 transition-all cursor-pointer touch-manipulation shrink-0"
           aria-label="Ouvrir le menu"
         >
           <Menu className="w-5 h-5" />
         </button>
 
         <div className="flex items-baseline gap-2.5 min-w-0">
-          <h1 className="text-[15px] sm:text-[17px] font-bold tracking-tight text-[#0D1B3D] truncate">
+          <h1 className="text-[15px] sm:text-[16px] font-bold tracking-[-0.022em] text-[#0D1B3D] truncate">
             {title}
           </h1>
-          <span className="hidden sm:inline text-xs text-slate-400 truncate">
+          <span className="hidden sm:inline text-xs text-[#0D1B3D]/20">/</span>
+          <span className="hidden sm:inline text-xs font-medium text-slate-500 truncate">
             {currentWorkspace?.name || 'Zalisk'}
           </span>
         </div>
       </div>
 
-      {/* Droite : Alertes bureau + Recherche rapide ⌘K + Profil sobre */}
+      {/* Droite : Notifications globales + Alertes bureau + Recherche rapide ⌘K + Menu utilisateur vitré */}
       <div className="flex items-center gap-2 shrink-0">
+        {currentWorkspace?.id && <NotificationCenter />}
+
         {pushSupported && currentWorkspace?.id && (
           <button
             type="button"
             onClick={handleToggleAgentPush}
             disabled={pushLoading}
-            className={`relative h-9 px-2.5 rounded-lg border transition-all flex items-center gap-1.5 cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]/30 ${
+            className={`relative h-8 px-2.5 rounded-xl border transition-all active:scale-[0.97] flex items-center gap-1.5 cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]/30 ${
               pushSubscribed
-                ? 'bg-white border-[#E5E4DF] text-[#0D1B3D] hover:border-[#0D1B3D]/25'
+                ? 'bg-white/90 border-[#0D1B3D]/10 text-[#0D1B3D] shadow-[0_1px_2px_rgba(13,27,61,0.05)] hover:bg-white'
                 : pushDenied
-                ? 'bg-[#FAFAF8] border-[#E5E4DF] text-slate-400'
-                : 'bg-[#FAFAF8] border-[#E5E4DF] text-slate-600 hover:text-[#0D1B3D] hover:border-[#0D1B3D]/25'
+                ? 'bg-white/50 border-[#0D1B3D]/8 text-slate-400'
+                : 'bg-white/65 border-[#0D1B3D]/8 text-slate-600 hover:text-[#0D1B3D] hover:bg-white'
             }`}
             title={
               pushDenied
@@ -221,7 +229,7 @@ export const Topbar: React.FC<TopbarProps> = ({ activePathOverride }) => {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="h-9 px-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-slate-500 hover:text-[#0D1B3D] hover:border-[#0D1B3D]/25 active:scale-[0.98] transition-all flex items-center gap-2 cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]/30"
+          className="h-8 px-2.5 rounded-xl bg-white/75 border border-[#0D1B3D]/9 text-slate-500 hover:text-[#0D1B3D] hover:bg-white hover:border-[#0D1B3D]/16 shadow-[0_1px_2px_rgba(13,27,61,0.04)] active:scale-[0.97] transition-all flex items-center gap-2 cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]/30"
           title="Recherche rapide (Ctrl+K)"
           aria-label="Recherche rapide"
         >
@@ -229,7 +237,7 @@ export const Topbar: React.FC<TopbarProps> = ({ activePathOverride }) => {
           <span className="hidden lg:inline text-xs font-medium text-slate-500">
             Rechercher…
           </span>
-          <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-500 bg-white border border-[#E5E4DF] rounded">
+          <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-500 bg-[#F4F3EE] border border-[#0D1B3D]/8 rounded-md">
             ⌘K
           </kbd>
         </button>
@@ -238,23 +246,54 @@ export const Topbar: React.FC<TopbarProps> = ({ activePathOverride }) => {
           <button
             type="button"
             onClick={() => setProfileOpen(!profileOpen)}
-            className="flex items-center gap-2 pl-1.5 pr-2.5 h-9 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] hover:border-[#0D1B3D]/25 active:scale-[0.98] transition-all text-left cursor-pointer touch-manipulation shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]/30"
+            className="flex items-center gap-2 pl-1.5 pr-2.5 h-8 rounded-xl bg-white/80 border border-[#0D1B3D]/9 hover:bg-white hover:border-[#0D1B3D]/16 shadow-[0_1px_2px_rgba(13,27,61,0.04)] active:scale-[0.97] transition-all text-left cursor-pointer touch-manipulation shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]/30"
             aria-label="Menu profil utilisateur"
             aria-expanded={profileOpen}
           >
-            <div className="w-6 h-6 rounded-full bg-[#0D1B3D] flex items-center justify-center text-white font-bold text-[11px] shrink-0">
-              {user?.firstName?.charAt(0)?.toUpperCase() ||
-                user?.email?.charAt(0)?.toUpperCase() ||
-                'U'}
+            <div className="relative shrink-0">
+              <div className="w-5 h-5 rounded-full bg-[#0D1B3D] flex items-center justify-center text-white font-bold text-[10px]">
+                {user?.firstName?.charAt(0)?.toUpperCase() ||
+                  user?.email?.charAt(0)?.toUpperCase() ||
+                  'U'}
+              </div>
+              <span className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#22C55E] ring-1 ring-white" />
             </div>
-            <span className="hidden sm:inline text-xs font-medium text-[#0D1B3D] truncate max-w-[110px]">
+            <span className="hidden sm:inline text-xs font-semibold text-[#0D1B3D] truncate max-w-[110px]">
               {user?.firstName || user?.email?.split('@')[0] || 'Profil'}
             </span>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-slate-400 hidden sm:block transition-transform duration-200 ${
+                profileOpen ? 'rotate-180 text-[#0D1B3D]' : ''
+              }`}
+            />
           </button>
 
-          {profileOpen && (
-            <div className="fixed inset-x-3 top-[60px] max-w-xs mx-auto sm:max-w-none sm:mx-0 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 sm:w-64 rounded-xl bg-white border border-[#E5E4DF] shadow-xl z-50 overflow-hidden divide-y divide-[#E5E4DF]">
+          <AnimatePresence>
+            {profileOpen && (
+              <motion.div
+                key="topbar-profile-popover"
+                initial={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.95, y: -4 }
+                }
+                animate={
+                  prefersReducedMotion
+                    ? { opacity: 1 }
+                    : { opacity: 1, scale: 1, y: 0 }
+                }
+                exit={
+                  prefersReducedMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.96, y: -3 }
+                }
+                transition={
+                  prefersReducedMotion
+                    ? { duration: 0.01 }
+                    : { type: 'spring', bounce: 0, duration: 0.24 }
+                }
+                className="fixed inset-x-3 top-[60px] max-w-xs mx-auto sm:max-w-none sm:mx-0 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 sm:w-64 origin-top-right rounded-2xl zalisk-popover-glass z-50 overflow-hidden divide-y divide-[#0D1B3D]/8"
+              >
               <div className="p-3.5 bg-[#FAFAF8]">
                 <p className="text-xs font-bold text-[#0D1B3D] truncate">
                   {user?.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : 'Utilisateur'}
@@ -343,14 +382,15 @@ export const Topbar: React.FC<TopbarProps> = ({ activePathOverride }) => {
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="w-full flex items-center gap-2.5 px-2.5 min-h-[38px] rounded-lg text-xs font-medium text-rose-600 hover:bg-rose-50 transition-colors text-left cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-2.5 min-h-[38px] rounded-xl text-xs font-medium text-rose-600 hover:bg-rose-50 transition-colors text-left cursor-pointer"
                 >
                   <LogOut className="w-4 h-4 text-rose-600" />
                   <span>Déconnexion</span>
                 </button>
               </div>
-            </div>
-          )}
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </div>
     </header>

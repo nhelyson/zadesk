@@ -25,6 +25,7 @@ export interface AuthResponse extends ApiResponse<UserProfile> {
   tempToken?: string;
   email?: string;
   purpose?: "REGISTRATION" | "LOGIN" | "EMAIL_VERIFICATION" | "PASSWORD_RESET";
+  devCode?: string;
   isNewUser?: boolean;
   hasWorkspace?: boolean;
   redirectTo?: string;
@@ -54,6 +55,8 @@ export async function loginApi(data: {
   email: string;
   password: string;
   turnstileToken?: string;
+  website?: string;
+  formLoadedAt?: number;
 }): Promise<AuthResponse> {
   return (await apiRequest<UserProfile>("/auth/login", {
     method: "POST",
@@ -76,7 +79,7 @@ export async function resendOtpApi(data: {
   tempToken: string;
   purpose?: "REGISTRATION" | "LOGIN" | "EMAIL_VERIFICATION" | "PASSWORD_RESET";
   turnstileToken?: string;
-}): Promise<{ success: boolean; message?: string; tempToken?: string; expiresAt?: string }> {
+}): Promise<{ success: boolean; message?: string; tempToken?: string; expiresAt?: string; devCode?: string }> {
   return apiRequest("/auth/resend-otp", {
     method: "POST",
     body: JSON.stringify(data),
@@ -87,7 +90,7 @@ export const NEUTRAL_AUTH_ERROR_MESSAGE =
   "Impossible de poursuivre avec ces informations. Si tu possèdes déjà un compte, essaie de te connecter. Sinon, tu peux créer un compte.";
 
 export const GOOGLE_AUTH_REGISTER_EXISTS_ERROR =
-  "Cette adresse Google est déjà enregistrée sur Zadesk.";
+  "Cette adresse Google est déjà enregistrée sur Zalisk.";
 
 export const GOOGLE_AUTH_LOGIN_NOT_FOUND_ERROR =
   "Aucun compte n'est encore associé à cette adresse Google.";

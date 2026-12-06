@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  PhoneCall,
   CheckCircle2,
   AlertCircle,
   Smartphone,
@@ -14,11 +13,10 @@ import {
   HelpCircle,
   PlusCircle,
   Layers,
-  Sparkles,
 } from 'lucide-react';
-import { Button } from '@/components/ui/Button';
 import { useWorkspace } from '@/components/workspace/WorkspaceContext';
 import { workspaceApi } from '@/lib/api';
+import { ActionModal, Pressable } from '@/components/workspace/design-system';
 
 declare global {
   interface Window {
@@ -50,8 +48,8 @@ export default function WhatsAppPage() {
   const [isDisconnectModalOpen, setIsDisconnectModalOpen] = useState(false);
   const [sdkReady, setSdkReady] = useState(false);
 
-  // Temporary captured session data from Meta Embedded Signup message events
-  const [sessionMetaInfo, setSessionMetaInfo] = useState<{
+  // Temporary captured session data from Meta Embedded Signup message events (ref avoids stale closure in FB.login)
+  const sessionMetaInfoRef = useRef<{
     wabaId?: string;
     phoneNumberId?: string;
   }>({});
@@ -98,10 +96,10 @@ export default function WhatsAppPage() {
           if (data.type === 'WA_EMBEDDED_SIGNUP') {
             if (data.event === 'FINISH' || data.event === 'SUCCESS') {
               const { phone_number_id, waba_id } = data.data || {};
-              setSessionMetaInfo({
+              sessionMetaInfoRef.current = {
                 phoneNumberId: phone_number_id,
                 wabaId: waba_id,
-              });
+              };
             } else if (data.event === 'CANCEL') {
               setActionLoading(false);
             } else if (data.event === 'ERROR') {
@@ -173,8 +171,8 @@ export default function WhatsAppPage() {
             try {
               const res = await workspaceApi.connectWhatsApp(currentWorkspace.id, {
                 code,
-                wabaId: sessionMetaInfo.wabaId,
-                phoneNumberId: sessionMetaInfo.phoneNumberId,
+                wabaId: sessionMetaInfoRef.current.wabaId,
+                phoneNumberId: sessionMetaInfoRef.current.phoneNumberId,
               });
 
               if (res.connection) {
@@ -238,37 +236,37 @@ export default function WhatsAppPage() {
   };
 
   return (
-    <div className="space-y-6 animate-fade-in max-w-4xl pb-12">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-            <PhoneCall className="w-5 h-5 text-emerald-600" />
-            Canal WhatsApp Business
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Connectez votre compte officiel WhatsApp Business pour automatiser et piloter votre relation client.
-          </p>
-        </div>
+    <div className="space-y-5 pb-12 text-[#0D1B3D]">
+      {/* Barre de contexte compacte (sans titre H1 redondant avec la Topbar) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className="text-xs text-slate-500">
+          Canal officiel Meta Cloud API · <strong className="text-[#0D1B3D]">{currentWorkspace?.name}</strong>
+        </span>
 
-        {connection && (
-          <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Connecté & Actif</span>
-          </div>
+        {connection ? (
+          <span className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-[#F4F3EF] border border-[#E5E4DF] text-[11px] font-semibold text-[#0D1B3D]">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+            Connecté et actif
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-white border border-[#E5E4DF] text-[11px] font-medium text-slate-500">
+            <span className="w-1.5 h-1.5 rounded-full bg-slate-300" />
+            Non connecté
+          </span>
         )}
       </div>
 
       {/* Notifications / Alerts */}
       {successMessage && (
-        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between animate-fade-in">
+        <div className="px-3.5 py-2.5 rounded-lg bg-white border border-[#E5E4DF] border-l-[3px] border-l-[#22C55E] text-[#0D1B3D] text-xs flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span className="font-semibold">{successMessage}</span>
+            <CheckCircle2 className="w-4 h-4 text-[#22C55E] shrink-0" />
+            <span className="font-medium">{successMessage}</span>
           </div>
           <button
+            type="button"
             onClick={() => setSuccessMessage(null)}
-            className="text-emerald-700 hover:text-emerald-900 font-bold ml-4 cursor-pointer"
+            className="text-slate-400 hover:text-[#0D1B3D] ml-4 cursor-pointer"
           >
             ✕
           </button>
@@ -276,14 +274,15 @@ export default function WhatsAppPage() {
       )}
 
       {error && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between animate-fade-in">
+        <div className="px-3.5 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
             <span>{error}</span>
           </div>
           <button
+            type="button"
             onClick={() => setError(null)}
-            className="text-rose-700 hover:text-rose-900 font-bold ml-4 cursor-pointer"
+            className="text-rose-700 hover:text-rose-900 font-semibold ml-4 cursor-pointer"
           >
             ✕
           </button>
@@ -292,110 +291,108 @@ export default function WhatsAppPage() {
 
       {/* Configuration Status Notice if Meta credentials not configured */}
       {!metaAppId && !process.env.NEXT_PUBLIC_META_APP_ID && !loading && (
-        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1">
-          <div className="flex items-center gap-2 font-bold text-amber-800">
-            <HelpCircle className="w-4 h-4" />
-            <span>Configuration Meta Requise</span>
+        <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-900 text-xs space-y-1">
+          <div className="flex items-center gap-2 font-semibold text-amber-800">
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            <span>Configuration Meta requise</span>
           </div>
-          <p className="text-amber-700 text-[11px]">
-            L'application Meta de Zalisk n'a pas encore été configurée dans l'environnement serveur (`META_APP_ID` et `META_CONFIG_ID`).
-            Configurez ces variables dans votre fichier `.env` pour lancer l'Embedded Signup officiel.
+          <p className="text-amber-800/80 text-[11px] leading-relaxed">
+            L&apos;application Meta de Zalisk n&apos;a pas encore été configurée dans l&apos;environnement serveur (<code className="font-mono">META_APP_ID</code> et <code className="font-mono">META_CONFIG_ID</code>). Configurez ces variables pour activer l&apos;Embedded Signup officiel.
           </p>
         </div>
       )}
 
       {/* Loading Skeleton */}
       {loading ? (
-        <div className="p-8 rounded-3xl bg-white border border-slate-200/90 shadow-sm flex items-center justify-center py-16">
-          <div className="flex flex-col items-center gap-3 text-slate-400">
-            <RefreshCw className="w-6 h-6 animate-spin text-emerald-600" />
-            <span className="text-xs font-medium">Vérification de la connexion WhatsApp...</span>
+        <div className="p-8 rounded-xl bg-white border border-[#E5E4DF] flex items-center justify-center py-14">
+          <div className="flex flex-col items-center gap-2.5 text-slate-400">
+            <RefreshCw className="w-5 h-5 animate-spin text-[#0D1B3D]" />
+            <span className="text-xs font-medium">Vérification de la connexion WhatsApp…</span>
           </div>
         </div>
       ) : connection ? (
         /* ========================================================================= */
         /* ÉTAT 1 : CONNECTÉ                                                         */
         /* ========================================================================= */
-        <div className="space-y-6">
-          <div className="p-6 sm:p-8 rounded-3xl bg-white border border-slate-200/90 shadow-sm space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pb-6 border-b border-slate-100">
-              <div className="flex items-center gap-4">
-                <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-100 text-emerald-600 flex items-center justify-center shrink-0 shadow-sm">
-                  <Smartphone className="w-7 h-7" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                    <h2 className="text-base font-bold text-slate-900">
-                      {connection.verifiedName || currentWorkspace?.name || 'WhatsApp Business'}
-                    </h2>
-                  </div>
-                  <p className="text-sm font-semibold text-slate-700 mt-0.5 font-mono">
-                    {connection.displayPhoneNumber}
-                  </p>
-                  <p className="text-[11px] text-slate-400 font-medium mt-0.5">
-                    Connecté le{' '}
-                    {new Date(connection.createdAt).toLocaleDateString('fr-FR', {
-                      day: 'numeric',
-                      month: 'long',
-                      year: 'numeric',
-                    })}
-                  </p>
-                </div>
+        <div className="rounded-xl bg-white border border-[#E5E4DF] overflow-hidden">
+          <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#E5E4DF]">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D] flex items-center justify-center shrink-0">
+                <Smartphone className="w-5 h-5" />
               </div>
-
-              <div className="flex items-center gap-2.5 self-start sm:self-auto">
-                <a
-                  href="https://business.facebook.com/wa/manage/phone-numbers/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3.5 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold border border-slate-200 transition-all flex items-center gap-1.5 shadow-sm"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Gérer sur Meta</span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() => setIsDisconnectModalOpen(true)}
-                  className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold border border-rose-200 transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
-                >
-                  <LogOut className="w-3.5 h-3.5 text-rose-500" />
-                  <span>Déconnecter</span>
-                </button>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
+                  <h2 className="text-sm font-bold text-[#0D1B3D]">
+                    {connection.verifiedName || currentWorkspace?.name || 'WhatsApp Business'}
+                  </h2>
+                </div>
+                <p className="text-xs font-semibold text-slate-700 mt-0.5 font-mono">
+                  {connection.displayPhoneNumber}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Connecté le{' '}
+                  {new Date(connection.createdAt).toLocaleDateString('fr-FR', {
+                    day: 'numeric',
+                    month: 'long',
+                    year: 'numeric',
+                  })}
+                </p>
               </div>
             </div>
 
-            {/* Connection Information Summary */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100">
-                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  Canal Actif
-                </p>
-                <p className="text-xs font-bold text-slate-800 mt-1">WhatsApp Cloud API</p>
-                <p className="text-[11px] text-slate-500 mt-0.5">Infrastructure officielle Meta</p>
-              </div>
+            <div className="flex items-center gap-2 self-start sm:self-auto">
+              <a
+                href="https://business.facebook.com/wa/manage/phone-numbers/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 h-8 rounded-lg bg-white hover:bg-[#F4F3EF] text-[#0D1B3D] text-xs font-medium border border-[#E5E4DF] transition-colors inline-flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                <span>Gérer sur Meta</span>
+              </a>
 
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100">
-                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  Organisation Associée
-                </p>
-                <p className="text-xs font-bold text-slate-800 mt-1">
-                  {currentWorkspace?.name || 'Organisation'}
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">Espace sécurisé multi-tenant</p>
-              </div>
+              <Pressable
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => setIsDisconnectModalOpen(true)}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Déconnecter</span>
+              </Pressable>
+            </div>
+          </div>
 
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100">
-                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                  État de la synchronisation
-                </p>
-                <p className="text-xs font-bold text-emerald-600 mt-1 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Opérationnel
-                </p>
-                <p className="text-[11px] text-slate-500 mt-0.5">Prêt pour les interactions</p>
-              </div>
+          {/* Connection Information Summary */}
+          <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#E5E4DF] bg-[#FAFAF8]/60">
+            <div className="p-4">
+              <p className="text-[10.5px] font-semibold text-slate-400 uppercase tracking-wider">
+                Canal actif
+              </p>
+              <p className="text-xs font-semibold text-[#0D1B3D] mt-1">WhatsApp Cloud API</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Infrastructure officielle Meta</p>
+            </div>
+
+            <div className="p-4">
+              <p className="text-[10.5px] font-semibold text-slate-400 uppercase tracking-wider">
+                Organisation associée
+              </p>
+              <p className="text-xs font-semibold text-[#0D1B3D] mt-1">
+                {currentWorkspace?.name || 'Organisation'}
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Espace isolé multi-tenant</p>
+            </div>
+
+            <div className="p-4">
+              <p className="text-[10.5px] font-semibold text-slate-400 uppercase tracking-wider">
+                Synchronisation
+              </p>
+              <p className="text-xs font-semibold text-[#15803D] mt-1 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Opérationnelle
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Prêt pour les échanges clients</p>
             </div>
           </div>
         </div>
@@ -403,144 +400,136 @@ export default function WhatsAppPage() {
         /* ========================================================================= */
         /* ÉTAT 2 : INITIAL / NON CONNECTÉ                                           */
         /* ========================================================================= */
-        <div className="space-y-6">
-          {/* Main Hero Card */}
-          <div className="p-6 sm:p-8 rounded-3xl bg-white border border-slate-200/90 shadow-sm space-y-6">
-            <div className="max-w-2xl space-y-2">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200/70">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Intégration Officielle Meta</span>
+        <div className="rounded-xl bg-white border border-[#E5E4DF] overflow-hidden">
+          <div className="p-5 sm:p-6 border-b border-[#E5E4DF] space-y-1.5">
+            <span className="text-[11px] font-semibold text-[#15803D]">
+              Intégration officielle Meta Embedded Signup
+            </span>
+            <h2 className="text-base sm:text-lg font-bold text-[#0D1B3D] tracking-tight">
+              Connectez le WhatsApp Business de votre entreprise à Zalisk
+            </h2>
+            <p className="text-xs text-slate-500 max-w-2xl leading-relaxed">
+              Associez votre numéro professionnel sans saisir de clé API ni de token. Choisissez le parcours adapté à votre organisation :
+            </p>
+          </div>
+
+          {/* Two Action Choice Columns */}
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[#E5E4DF]">
+            <div className="p-5 sm:p-6 flex flex-col justify-between gap-5">
+              <div className="space-y-2.5">
+                <div className="w-9 h-9 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D] flex items-center justify-center">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#0D1B3D]">
+                    Connecter un compte existant
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                    Votre entreprise dispose déjà d&apos;un compte WhatsApp Business ou d&apos;un numéro professionnel configuré chez Meta.
+                  </p>
+                </div>
               </div>
-              <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-                Connectez le WhatsApp Business de votre entreprise à Zalisk
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                Associez votre compte WhatsApp en quelques secondes. Choisissez l&apos;option qui correspond à votre situation :
-              </p>
+
+              <Pressable
+                type="button"
+                variant="primary"
+                size="md"
+                onClick={() => launchMetaEmbeddedSignup('connect_existing')}
+                disabled={actionLoading}
+                className="w-full"
+              >
+                {actionLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                <span>{actionLoading ? 'Connexion en cours…' : 'Connecter un compte existant'}</span>
+              </Pressable>
             </div>
 
-            {/* Two Action Choice Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
-              {/* Option 1: Connect Existing */}
-              <div className="p-6 rounded-3xl bg-slate-50/70 border border-slate-200/80 hover:border-emerald-300 hover:bg-emerald-50/30 transition-all flex flex-col justify-between space-y-5">
-                <div className="space-y-3">
-                  <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 text-emerald-600 flex items-center justify-center shadow-sm">
-                    <Layers className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Connecter un compte existant
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                      Votre entreprise dispose déjà d&apos;un compte WhatsApp Business ou d&apos;un numéro professionnel configuré chez Meta.
-                    </p>
-                  </div>
+            <div className="p-5 sm:p-6 flex flex-col justify-between gap-5 bg-[#FAFAF8]/50">
+              <div className="space-y-2.5">
+                <div className="w-9 h-9 rounded-lg bg-white border border-[#E5E4DF] text-[#15803D] flex items-center justify-center">
+                  <PlusCircle className="w-4 h-4" />
                 </div>
-
-                <Button
-                  onClick={() => launchMetaEmbeddedSignup('connect_existing')}
-                  disabled={actionLoading}
-                  variant="primary"
-                  className="w-full justify-center !py-2.5 text-xs font-bold shadow-sm cursor-pointer"
-                  leftIcon={actionLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : undefined}
-                >
-                  {actionLoading ? 'Connexion en cours...' : 'Connecter un compte existant'}
-                </Button>
+                <div>
+                  <h3 className="text-sm font-bold text-[#0D1B3D]">
+                    Créer mon WhatsApp Business
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                    Vous n&apos;avez pas encore de compte WhatsApp Business ? Meta vous guide pas à pas pour créer et valider votre numéro.
+                  </p>
+                </div>
               </div>
 
-              {/* Option 2: Create / Setup New */}
-              <div className="p-6 rounded-3xl bg-emerald-50/40 border border-emerald-200/90 hover:border-emerald-400 hover:bg-emerald-50/60 transition-all flex flex-col justify-between space-y-5">
-                <div className="space-y-3">
-                  <div className="w-12 h-12 rounded-2xl bg-white border border-emerald-200 text-emerald-600 flex items-center justify-center shadow-sm">
-                    <PlusCircle className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Créer mon WhatsApp Business
-                    </h3>
-                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                      Vous n&apos;avez pas encore de WhatsApp Business ? Laissez Meta vous guider pour créer et valider votre compte en 2 minutes.
-                    </p>
-                  </div>
-                </div>
-
-                <Button
-                  onClick={() => launchMetaEmbeddedSignup('create_new')}
-                  disabled={actionLoading}
-                  variant="gradient"
-                  className="w-full justify-center !py-2.5 text-xs font-bold shadow-md shadow-emerald-600/10 cursor-pointer"
-                  leftIcon={actionLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : undefined}
-                >
-                  {actionLoading ? 'Initialisation...' : 'Créer mon WhatsApp Business'}
-                </Button>
-              </div>
+              <Pressable
+                type="button"
+                variant="secondary"
+                size="md"
+                onClick={() => launchMetaEmbeddedSignup('create_new')}
+                disabled={actionLoading}
+                className="w-full"
+              >
+                {actionLoading && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                <span>{actionLoading ? 'Initialisation…' : 'Créer mon WhatsApp Business'}</span>
+              </Pressable>
             </div>
+          </div>
 
-            {/* Zero Technical Hassle Reassurance */}
-            <div className="pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px] text-slate-500">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Aucune clé API ni token à saisir</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Zap className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Synchronisation 100% automatique</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Environnement officiel Cloud API</span>
-              </div>
+          {/* Reassurance strip */}
+          <div className="px-5 sm:px-6 py-3.5 border-t border-[#E5E4DF] bg-[#FAFAF8] grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px] text-slate-500">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
+              <span>Aucune clé API ni token à saisir</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Zap className="w-3.5 h-3.5 text-[#0D1B3D] shrink-0" />
+              <span>Synchronisation automatique</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-3.5 h-3.5 text-[#22C55E] shrink-0" />
+              <span>Environnement officiel Cloud API</span>
             </div>
           </div>
         </div>
       )}
 
       {/* Disconnection Confirmation Modal */}
-      {isDisconnectModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-100">
-              <LogOut className="w-6 h-6" />
-            </div>
-
-            <div className="space-y-1.5">
-              <h3 className="text-base font-bold text-slate-900">
-                Déconnecter WhatsApp Business ?
-              </h3>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Cette action supprime uniquement l&apos;association entre ce numéro et votre espace Zalisk.
-                Votre compte WhatsApp Business et vos données chez Meta restent inchangés.
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-3">
-              <button
-                type="button"
-                onClick={() => setIsDisconnectModalOpen(false)}
-                disabled={actionLoading}
-                className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-all cursor-pointer"
-              >
-                Annuler
-              </button>
-              <button
-                type="button"
-                onClick={handleDisconnect}
-                disabled={actionLoading}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-all flex items-center gap-2 cursor-pointer shadow-sm shadow-rose-600/20"
-              >
-                {actionLoading ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>Déconnexion...</span>
-                  </>
-                ) : (
-                  <span>Confirmer la déconnexion</span>
-                )}
-              </button>
-            </div>
+      <ActionModal
+        isOpen={isDisconnectModalOpen}
+        onClose={() => !actionLoading && setIsDisconnectModalOpen(false)}
+        title="Déconnecter WhatsApp Business ?"
+        subtitle="Votre compte WhatsApp Business et vos données chez Meta restent inchangés."
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Cette action supprime uniquement l&apos;association entre le numéro{' '}
+            <strong className="font-mono text-[#0D1B3D]">{connection?.displayPhoneNumber}</strong> et votre espace Zalisk.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E5E4DF]">
+            <Pressable
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsDisconnectModalOpen(false)}
+              disabled={actionLoading}
+            >
+              Annuler
+            </Pressable>
+            <Pressable
+              type="button"
+              variant="danger"
+              size="sm"
+              onClick={handleDisconnect}
+              disabled={actionLoading}
+            >
+              {actionLoading ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <LogOut className="w-3.5 h-3.5" />
+              )}
+              <span>{actionLoading ? 'Déconnexion…' : 'Confirmer'}</span>
+            </Pressable>
           </div>
         </div>
-      )}
+      </ActionModal>
     </div>
   );
 }

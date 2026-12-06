@@ -83,7 +83,7 @@ export const FinalCTA: React.FC = () => {
       ref={sectionRef}
       id="conclusion"
       data-nav-theme="navy"
-      aria-label="Conclusion éditoriale Zadesk"
+      aria-label="Conclusion éditoriale Zalisk"
       className="relative w-full bg-[#0D1B3D] text-white py-24 sm:py-32 lg:py-40 border-t border-slate-800/80 overflow-hidden"
     >
       <div className="max-w-7xl mx-auto px-6 sm:px-10 lg:px-16 relative z-10">

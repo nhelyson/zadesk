@@ -10,6 +10,8 @@ interface OtpVerificationFormProps {
   email: string;
   tempToken: string;
   purpose: "REGISTRATION" | "LOGIN" | "EMAIL_VERIFICATION" | "PASSWORD_RESET";
+  initialDevCode?: string;
+  initialInfoMsg?: string;
   onSuccess: (user: UserProfile, result?: AuthResponse) => void;
   onBack: () => void;
 }
@@ -18,6 +20,8 @@ export const OtpVerificationForm: React.FC<OtpVerificationFormProps> = ({
   email,
   tempToken,
   purpose,
+  initialDevCode,
+  initialInfoMsg,
   onSuccess,
   onBack,
 }) => {
@@ -28,7 +32,8 @@ export const OtpVerificationForm: React.FC<OtpVerificationFormProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [isResending, setIsResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(initialInfoMsg || null);
+  const [devCode, setDevCode] = useState<string | null>(initialDevCode || null);
   const [cooldown, setCooldown] = useState(60);
 
   const isLocalhost =
@@ -176,8 +181,11 @@ export const OtpVerificationForm: React.FC<OtpVerificationFormProps> = ({
       if (res.tempToken) {
         setCurrentToken(res.tempToken);
       }
+      if (res.devCode) {
+        setDevCode(res.devCode);
+      }
 
-      setInfoMsg("Un nouveau code a été envoyé à votre adresse email.");
+      setInfoMsg(res.message || "Un nouveau code a été envoyé à votre adresse email.");
       setCooldown(60);
       setTurnstileToken(null);
       turnstileRef.current?.reset();
@@ -218,6 +226,28 @@ export const OtpVerificationForm: React.FC<OtpVerificationFormProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Mode secours local lorsque Zavu est indisponible sur localhost */}
+      {isDev && devCode && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-left text-xs text-amber-950 space-y-2">
+          <p className="font-bold">Mode secours local actif (Zavu indisponible)</p>
+          <p className="text-amber-900/90 leading-relaxed">
+            Code de vérification généré pour cet environnement local :
+          </p>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <span className="font-mono text-base font-black tracking-[0.25em] text-[#0D1B3D] bg-white px-3 py-1.5 rounded-xl border border-amber-200">
+              {devCode}
+            </span>
+            <button
+              type="button"
+              onClick={() => handlePaste(devCode)}
+              className="px-3 py-1.5 rounded-xl bg-[#0D1B3D] text-white font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              Remplir &amp; vérifier
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Feedback Alerts */}
       <AuthFeedback

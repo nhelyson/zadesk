@@ -20,7 +20,9 @@ export const env = {
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || "",
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || "",
   
-  // Zavu Email Provider & OTP Configuration
+  // Email Provider (Resend primary, Zavu fallback) & OTP Configuration
+  RESEND_API_KEY: process.env.RESEND_API_KEY || "",
+  EMAIL_FROM: process.env.EMAIL_FROM || "Zalisk <noreply@backup-sev.online>",
   ZAVUDEV_API_KEY: process.env.ZAVUDEV_API_KEY || "",
   ZAVU_FROM_EMAIL: process.env.ZAVU_FROM_EMAIL || process.env.EMAIL_FROM || "zadesk@backup-sev.online",
   ZAVU_SENDER_ID: process.env.ZAVU_SENDER_ID || "kd7a0za0kdsrc381rvnfp3nszd8ds0c6",
@@ -52,7 +54,7 @@ export const env = {
 
   // Agent Presence Configuration (Heartbeat / Idle / Expiration)
   PRESENCE_HEARTBEAT_INTERVAL_SEC: parseInt(process.env.PRESENCE_HEARTBEAT_INTERVAL_SEC || "30", 10),
-  PRESENCE_TTL_SEC: parseInt(process.env.PRESENCE_TTL_SEC || "75", 10),
+  PRESENCE_TTL_SEC: parseInt(process.env.PRESENCE_TTL_SEC || "105", 10),
   PRESENCE_AWAY_AFTER_SEC: parseInt(process.env.PRESENCE_AWAY_AFTER_SEC || "300", 10),
 };
 

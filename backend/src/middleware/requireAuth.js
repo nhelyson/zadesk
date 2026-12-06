@@ -1,6 +1,7 @@
 import { COOKIE_NAME } from "../config/constants.js";
 import { validateSession } from "../services/sessionService.js";
 import { prisma } from "../lib/prisma.js";
+import { hasWorkspacePermission } from "../security/permissions.js";
 
 /**
  * Middleware ensuring user is authenticated via valid session token
@@ -148,5 +149,23 @@ export function requireWorkspaceRole(allowedRoles = []) {
     } catch (err) {
       next(err);
     }
+  };
+}
+
+/**
+ * Middleware enforcing an explicit effective workspace permission (static role OR OWNER-delegated).
+ * Must be placed after requireWorkspaceRole().
+ */
+export function requireWorkspacePermission(permission) {
+  return (req, res, next) => {
+    const membership = req.currentMembership;
+    if (!membership || !hasWorkspacePermission(membership, permission)) {
+      return res.status(403).json({
+        success: false,
+        code: "INSUFFICIENT_PERMISSIONS",
+        message: "Vous ne disposez pas de l'autorisation requise pour accéder à cette ressource.",
+      });
+    }
+    next();
   };
 }

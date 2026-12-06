@@ -55,7 +55,7 @@ export const AuthFeedback: React.FC<AuthFeedbackProps> = ({
   const targetLabel = isAlreadyRegistered
     ? "Me connecter à mon compte →"
     : isUnregistered
-    ? "Créer mon compte Zadesk →"
+    ? "Créer mon compte Zalisk →"
     : null;
 
   return (

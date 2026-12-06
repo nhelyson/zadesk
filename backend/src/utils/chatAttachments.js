@@ -7,6 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const UPLOAD_ROOT = path.resolve(__dirname, "../../uploads/chat-attachments");
 const ATTACHMENT_MARKER_REGEX = /\n?<!--ZALISK_ATTACHMENTS:([\s\S]*?)-->\s*$/;
+const REPLY_MARKER_REGEX = /\n?<!--ZALISK_REPLY:([\s\S]*?)-->\s*$/;
 
 const MAX_FILES_PER_MESSAGE = 5;
 const MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024; // 4 Mo par fichier
@@ -148,47 +149,73 @@ export async function savePublicChatAttachments(conversationId, rawAttachments) 
 }
 
 /**
- * Encode le texte du message et les métadonnées des pièces jointes sans altérer le schéma SQL.
+ * Encode le texte du message, la citation éventuelle (replyTo) et les pièces jointes sans altérer le schéma SQL.
  */
-export function encodeMessageWithAttachments(text, attachments = []) {
-  const cleanText = String(text || "").trim();
+export function encodeMessageWithAttachments(text, attachments = [], replyTo = null) {
+  let out = String(text || "").trim();
+  if (replyTo && typeof replyTo === "object" && replyTo.id) {
+    const safeReply = {
+      id: String(replyTo.id).slice(0, 64),
+      senderName: String(replyTo.senderName || "Participant").slice(0, 80),
+      preview: String(replyTo.preview || "").replace(/<!--|-->/g, "").slice(0, 140),
+    };
+    const replyMarker = `<!--ZALISK_REPLY:${JSON.stringify(safeReply)}-->`;
+    out = out ? `${out}\n${replyMarker}` : replyMarker;
+  }
   if (!attachments || attachments.length === 0) {
-    return cleanText;
+    return out;
   }
   const marker = `<!--ZALISK_ATTACHMENTS:${JSON.stringify(attachments)}-->`;
-  return cleanText ? `${cleanText}\n${marker}` : marker;
+  return out ? `${out}\n${marker}` : marker;
 }
 
 /**
- * Extrait le texte lisible et les pièces jointes structurées avec leurs URLs d'accès.
+ * Extrait le texte lisible, la citation éventuelle (replyTo) et les pièces jointes structurées.
  */
 export function parseMessageWithAttachments(rawContent, buildUrl) {
-  const raw = String(rawContent || "");
-  const match = raw.match(ATTACHMENT_MARKER_REGEX);
-  if (!match) {
-    return { content: raw, attachments: [] };
-  }
+  let cleanText = String(rawContent || "");
+  let parsedAttachments = [];
+  let replyTo = null;
 
-  const cleanText = raw.slice(0, match.index).trim();
-  let parsed = [];
-  try {
-    const json = JSON.parse(match[1]);
-    if (Array.isArray(json)) {
-      parsed = json.map((att) => ({
-        id: att.id,
-        name: att.name,
-        size: att.size,
-        type: att.type,
-        isImage: Boolean(att.isImage),
-        fileName: att.fileName,
-        url: typeof buildUrl === "function" ? buildUrl(att.fileName) : undefined,
-      }));
+  const attMatch = cleanText.match(ATTACHMENT_MARKER_REGEX);
+  if (attMatch) {
+    cleanText = cleanText.slice(0, attMatch.index).trim();
+    try {
+      const json = JSON.parse(attMatch[1]);
+      if (Array.isArray(json)) {
+        parsedAttachments = json.map((att) => ({
+          id: att.id,
+          name: att.name,
+          size: att.size,
+          type: att.type,
+          isImage: Boolean(att.isImage),
+          fileName: att.fileName,
+          url: typeof buildUrl === "function" ? buildUrl(att.fileName) : undefined,
+        }));
+      }
+    } catch {
+      parsedAttachments = [];
     }
-  } catch {
-    return { content: raw, attachments: [] };
   }
 
-  return { content: cleanText, attachments: parsed };
+  const replyMatch = cleanText.match(REPLY_MARKER_REGEX);
+  if (replyMatch) {
+    cleanText = cleanText.slice(0, replyMatch.index).trim();
+    try {
+      const parsedReply = JSON.parse(replyMatch[1]);
+      if (parsedReply && parsedReply.id) {
+        replyTo = {
+          id: String(parsedReply.id),
+          senderName: String(parsedReply.senderName || "Participant"),
+          preview: String(parsedReply.preview || ""),
+        };
+      }
+    } catch {
+      replyTo = null;
+    }
+  }
+
+  return { content: cleanText, attachments: parsedAttachments, replyTo };
 }
 
 /**

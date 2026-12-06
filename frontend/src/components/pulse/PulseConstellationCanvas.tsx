@@ -51,6 +51,7 @@ export interface PulseCanvasNewNodeEvent {
 interface PulseConstellationCanvasProps {
   conversations: AgentConversationItem[];
   unreadCounts?: Record<string, number>;
+  typingMap?: Record<string, boolean>;
   activeConversationId: string | null;
   onSelectConversation: (id: string) => void;
   onOpenConversation?: (id: string) => void;
@@ -128,6 +129,7 @@ interface ProjectedLabelItem {
   depthScale: number;
   isSelected: boolean;
   isSearchMatch: boolean;
+  isTyping?: boolean;
 }
 
 interface HoveredNodeSnapshot {
@@ -289,6 +291,7 @@ function createCurvedEdge(
 export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> = ({
   conversations,
   unreadCounts = {},
+  typingMap = {},
   activeConversationId,
   onSelectConversation,
   onOpenConversation,
@@ -321,6 +324,8 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
   const convMapRef = useRef<Map<string, AgentConversationItem>>(new Map());
   const unreadRef = useRef<Record<string, number>>(unreadCounts);
   unreadRef.current = unreadCounts;
+  const typingMapRef = useRef<Record<string, boolean>>(typingMap);
+  typingMapRef.current = typingMap;
 
   const activeConvIdRef = useRef<string | null>(activeConversationId);
   activeConvIdRef.current = activeConversationId;
@@ -897,6 +902,7 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
             depthScale: Math.max(0.84, Math.min(1, 28 / Math.max(10, camDist))),
             isSelected,
             isSearchMatch,
+            isTyping: Boolean(typingMapRef.current[conv.id]),
             priorityScore,
             camDist,
           });
@@ -906,12 +912,12 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
 
         const accepted: ProjectedLabelItem[] = [];
         for (const cand of candidates) {
-          if (accepted.length >= 12 && !cand.isSelected && cand.unreadCount === 0) continue;
+          if (accepted.length >= 12 && !cand.isSelected && cand.unreadCount === 0 && !cand.isTyping) continue;
           const overlaps = accepted.some(
             (existing) =>
               Math.abs(existing.x - cand.x) < 118 && Math.abs(existing.y - cand.y) < 28
           );
-          if (!overlaps || cand.isSelected) {
+          if (!overlaps || cand.isSelected || cand.isTyping) {
             accepted.push({
               id: cand.id,
               customerName: cand.customerName,
@@ -921,6 +927,7 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
               depthScale: cand.depthScale,
               isSelected: cand.isSelected,
               isSearchMatch: cand.isSearchMatch,
+              isTyping: cand.isTyping,
             });
           }
         }
@@ -1420,10 +1427,16 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
                   ? `${lbl.customerName.slice(0, 15)}…`
                   : lbl.customerName}
               </span>
-              {lbl.unreadCount > 0 && (
-                <span className="px-1 rounded-full bg-[#22C55E] text-white text-[9px] font-bold tabular-nums leading-tight">
-                  {lbl.unreadCount > 99 ? '99+' : lbl.unreadCount}
+              {lbl.isTyping ? (
+                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold animate-pulse">
+                  écrit…
                 </span>
+              ) : (
+                lbl.unreadCount > 0 && (
+                  <span className="px-1 rounded-full bg-[#22C55E] text-white text-[9px] font-bold tabular-nums leading-tight">
+                    {lbl.unreadCount > 99 ? '99+' : lbl.unreadCount}
+                  </span>
+                )
               )}
             </div>
           </div>

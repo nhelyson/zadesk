@@ -10,11 +10,14 @@ import { getSupportAvailabilityInfo } from "@/lib/brandTheme";
 import {
   sendPublicChatMessage,
   fetchPublicChatMessages,
+  postPublicChatTyping,
+  getPublicChatStreamUrl,
   fetchPublicPushVapidKey,
   subscribePublicChatPush,
   unsubscribePublicChatPush,
   savePublicChatNotificationEmail,
   PublicChatAttachmentPayload,
+  PublicChatReplyTo,
 } from "@/lib/publicApi";
 import {
   isWebPushSupported,
@@ -24,8 +27,9 @@ import {
   playClientAlertChime,
 } from "@/lib/pushClient";
 import {
-  CheckCheck,
+  Check,
   Clock,
+  CornerUpLeft,
   ArrowUp,
   ArrowDown,
   Plus,
@@ -72,10 +76,12 @@ interface ChatMessage {
   time: string;
   statusBadge?: string;
   attachments?: ChatAttachment[];
+  replyTo?: PublicChatReplyTo | null;
   failed?: boolean;
   retryPayload?: {
     text: string;
     attachments: ChatAttachment[];
+    replyTo?: PublicChatReplyTo | null;
   };
 }
 
@@ -168,6 +174,15 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailSavedAddress, setEmailSavedAddress] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [replyTarget, setReplyTarget] = useState<PublicChatReplyTo | null>(null);
+  const [enterpriseTyping, setEnterpriseTyping] = useState<{ active: boolean; agentName: string | null }>({
+    active: false,
+    agentName: null,
+  });
+  const enterpriseTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingPingAtRef = useRef<number>(0);
+  const stopTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isLocalTypingActiveRef = useRef(false);
 
   const mapServerMessages = (serverMessages: any[]): ChatMessage[] =>
     serverMessages.map((m: any) => ({
@@ -177,7 +192,23 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
       text: m.content || "",
       time: new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       attachments: Array.isArray(m.attachments) ? m.attachments : undefined,
+      replyTo: m.replyTo || null,
     }));
+
+  const clearStoredPublicSession = () => {
+    if (typeof window !== "undefined") {
+      localStorage.removeItem(`zalisk_public_conv_${company.slug}`);
+      localStorage.removeItem(`zadesk_public_conv_${company.slug}`);
+      localStorage.removeItem(`zalisk_public_token_${company.slug}`);
+      localStorage.removeItem(`zadesk_public_token_${company.slug}`);
+    }
+    setConversationId(null);
+    setSessionToken(null);
+    setPushSubscribed(false);
+  };
+
+  const isInvalidSessionResponse = (res?: { status?: number; error?: string; message?: string }) =>
+    res?.status === 401 || res?.status === 403 || res?.status === 404;
 
   // Charger l'historique existant au montage (compatibilité clés zalisk_ / zadesk_)
   useEffect(() => {
@@ -210,10 +241,16 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
       localStorage.getItem(`zalisk_public_token_${company.slug}`) ||
       localStorage.getItem(`zadesk_public_token_${company.slug}`);
 
-    if (storedConvId) {
+    if (storedConvId && storedToken) {
       setConversationId(storedConvId);
-      if (storedToken) setSessionToken(storedToken);
+      setSessionToken(storedToken);
       fetchPublicChatMessages(company.slug, storedConvId, storedToken).then((res) => {
+        if (!res.success && isInvalidSessionResponse(res)) {
+          clearStoredPublicSession();
+          historyInitializedRef.current = true;
+          return;
+        }
+
         if (res.success && res.messages && res.messages.length > 0) {
           const loaded = mapServerMessages(res.messages);
           loaded.forEach((m) => {
@@ -227,12 +264,17 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         } else {
           historyInitializedRef.current = true;
         }
-      });
 
-      getExistingPushSubscription().then((sub) => {
-        if (sub) setPushSubscribed(true);
+        if (res.success) {
+          getExistingPushSubscription().then((sub) => {
+            if (sub) setPushSubscribed(true);
+          });
+        }
       });
     } else {
+      if (storedConvId && !storedToken) {
+        clearStoredPublicSession();
+      }
       historyInitializedRef.current = true;
     }
 
@@ -245,12 +287,115 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
     };
   }, [company.slug, company.name]);
 
-  // Synchronisation temps réel des réponses conseillers (polling 3s) + alertes actives
+  // Synchronisation SSE temps réel + fallback polling 10s + indicateur de frappe entreprise
   useEffect(() => {
-    if (!conversationId) return;
-    const interval = setInterval(async () => {
+    if (!conversationId || !sessionToken) return;
+
+    const applyEnterpriseTyping = (active: boolean, agentName?: string | null) => {
+      if (enterpriseTypingTimerRef.current) {
+        clearTimeout(enterpriseTypingTimerRef.current);
+        enterpriseTypingTimerRef.current = null;
+      }
+      if (!active) {
+        setEnterpriseTyping({ active: false, agentName: null });
+        return;
+      }
+      setEnterpriseTyping({ active: true, agentName: agentName || null });
+      // Auto-expiration côté UI à 9s si le signal stop n'arrive pas
+      enterpriseTypingTimerRef.current = setTimeout(() => {
+        setEnterpriseTyping({ active: false, agentName: null });
+      }, 9000);
+    };
+
+    const handleIncomingAgentMessage = (rawMsg: any) => {
+      applyEnterpriseTyping(false, null);
+      const msgId = rawMsg.messageId || rawMsg.id;
+      if (!msgId) return;
+
+      const builtAttachments = Array.isArray(rawMsg.attachments)
+        ? rawMsg.attachments.map((att: any) => ({
+            ...att,
+            url:
+              att.url ||
+              (att.fileName
+                ? `/api/public/companies/${encodeURIComponent(company.slug)}/chat/${encodeURIComponent(
+                    conversationId
+                  )}/attachments/${encodeURIComponent(att.fileName)}?token=${encodeURIComponent(sessionToken)}`
+                : undefined),
+          }))
+        : undefined;
+
+      const nextChatMsg: ChatMessage = {
+        id: msgId,
+        sender: rawMsg.senderType === "CUSTOMER" ? "customer" : "agent",
+        senderName:
+          rawMsg.senderType === "CUSTOMER"
+            ? "Vous"
+            : rawMsg.senderName || `Service Client • ${company.name}`,
+        text: rawMsg.content || "",
+        time: new Date(rawMsg.createdAt || Date.now()).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        attachments: builtAttachments,
+        replyTo: rawMsg.replyTo || null,
+      };
+
+      if (nextChatMsg.sender !== "customer" && !knownAgentMsgIdsRef.current.has(msgId)) {
+        knownAgentMsgIdsRef.current.add(msgId);
+        if (soundEnabled) playClientAlertChime();
+        if (document.hidden) {
+          unreadTabCountRef.current += 1;
+          const base = baseTitleRef.current || `Service Client ${company.name}`;
+          document.title = `(${unreadTabCountRef.current}) Nouvelle réponse — ${base}`;
+        }
+        const el = mainScrollRef.current;
+        if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 160) {
+          setHasNewReplyBelow(true);
+        }
+      }
+
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === msgId)) return prev;
+        return [...prev, nextChatMsg];
+      });
+    };
+
+    const es = new EventSource(getPublicChatStreamUrl(company.slug, conversationId, sessionToken));
+
+    es.addEventListener("connected", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data?.typing) {
+          applyEnterpriseTyping(Boolean(data.typing.isEnterpriseTyping), data.typing.typingAgentName);
+        }
+      } catch {}
+    });
+
+    es.addEventListener("TYPING", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data);
+        applyEnterpriseTyping(Boolean(data?.isEnterpriseTyping), data?.typingAgentName || null);
+      } catch {}
+    });
+
+    es.addEventListener("MESSAGE_CREATED", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data);
+        handleIncomingAgentMessage(data);
+      } catch {}
+    });
+
+    const pollSync = async () => {
       try {
         const res = await fetchPublicChatMessages(company.slug, conversationId, sessionToken);
+        if (!res.success && isInvalidSessionResponse(res)) {
+          clearStoredPublicSession();
+          return;
+        }
+        if (res.typing) {
+          applyEnterpriseTyping(Boolean(res.typing.isEnterpriseTyping), res.typing.typingAgentName);
+        }
         if (res.success && res.messages && res.messages.length > 0) {
           const loaded = mapServerMessages(res.messages);
 
@@ -291,10 +436,40 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
       } catch {
         // Ignorer les erreurs réseau transitoires lors du polling
       }
-    }, 3000);
+    };
 
-    return () => clearInterval(interval);
+    const interval = setInterval(pollSync, 10000);
+
+    return () => {
+      es.close();
+      clearInterval(interval);
+      if (enterpriseTypingTimerRef.current) {
+        clearTimeout(enterpriseTypingTimerRef.current);
+      }
+    };
   }, [conversationId, sessionToken, company.slug, company.name, soundEnabled]);
+
+  const stopCustomerTypingNow = () => {
+    if (stopTypingTimerRef.current) {
+      clearTimeout(stopTypingTimerRef.current);
+      stopTypingTimerRef.current = null;
+    }
+    if (isLocalTypingActiveRef.current && conversationId && sessionToken) {
+      isLocalTypingActiveRef.current = false;
+      lastTypingPingAtRef.current = 0;
+      postPublicChatTyping(company.slug, conversationId, false, sessionToken);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPageHide = () => stopCustomerTypingNow();
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      stopCustomerTypingNow();
+    };
+  }, [conversationId, sessionToken, company.slug]);
 
   const handleToggleClientPush = async () => {
     if (!conversationId || pushLoading || !pushSupported) return;
@@ -374,14 +549,32 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isSending, attachments]);
+  }, [messages, isSending, attachments, enterpriseTyping.active]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setInput(e.target.value);
+    const val = e.target.value;
+    setInput(val);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
       textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
     }
+
+    if (!conversationId || !sessionToken) return;
+    if (!val.trim()) {
+      stopCustomerTypingNow();
+      return;
+    }
+
+    const now = Date.now();
+    if (!isLocalTypingActiveRef.current || now - lastTypingPingAtRef.current >= 2500) {
+      isLocalTypingActiveRef.current = true;
+      lastTypingPingAtRef.current = now;
+      postPublicChatTyping(company.slug, conversationId, true, sessionToken);
+    }
+    if (stopTypingTimerRef.current) clearTimeout(stopTypingTimerRef.current);
+    stopTypingTimerRef.current = setTimeout(() => {
+      stopCustomerTypingNow();
+    }, 4000);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -485,12 +678,19 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
     }
   };
 
-  const handleSend = async (retryTarget?: { messageId: string; text: string; attachments: ChatAttachment[] }) => {
+  const handleSend = async (retryTarget?: {
+    messageId: string;
+    text: string;
+    attachments: ChatAttachment[];
+    replyTo?: PublicChatReplyTo | null;
+  }) => {
     if (isSending) return;
     setUploadError(null);
+    stopCustomerTypingNow();
 
     const text = (retryTarget ? retryTarget.text : input).trim();
     const currentAttachments = retryTarget ? [...retryTarget.attachments] : [...attachments];
+    const currentReplyTo = retryTarget ? retryTarget.replyTo || null : replyTarget;
 
     if (!text && currentAttachments.length === 0) return;
 
@@ -512,10 +712,12 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         text,
         time: currentTime,
         attachments: currentAttachments.length > 0 ? currentAttachments : undefined,
+        replyTo: currentReplyTo,
       };
       setMessages((prev) => [...prev, optimisticMessage]);
       setInput("");
       setAttachments([]);
+      setReplyTarget(null);
       if (textareaRef.current) {
         textareaRef.current.style.height = "auto";
       }
@@ -537,13 +739,27 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         }
       }
 
-      const res = await sendPublicChatMessage(company.slug, {
+      let res = await sendPublicChatMessage(company.slug, {
         message: text,
         attachments: serializedAttachments.length > 0 ? serializedAttachments : undefined,
+        replyTo: currentReplyTo,
         conversationId,
         customerName: "Client Portail SAV",
         token: sessionToken,
       });
+
+      // Si la session locale stockée est invalide ou expirée (403/404), réinitialiser et ouvrir un nouveau fil automatiquement
+      if ((!res.success || !res.conversationId) && conversationId && isInvalidSessionResponse(res)) {
+        clearStoredPublicSession();
+        res = await sendPublicChatMessage(company.slug, {
+          message: text,
+          attachments: serializedAttachments.length > 0 ? serializedAttachments : undefined,
+          replyTo: currentReplyTo,
+          conversationId: null,
+          customerName: "Client Portail SAV",
+          token: null,
+        });
+      }
 
       setIsSending(false);
 
@@ -553,14 +769,14 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         setMessages((prev) =>
           prev.map((m) =>
             m.id === tempId
-              ? { ...m, failed: true, retryPayload: { text, attachments: currentAttachments } }
+              ? { ...m, failed: true, retryPayload: { text, attachments: currentAttachments, replyTo: currentReplyTo } }
               : m
           )
         );
         return;
       }
 
-      if (!conversationId) {
+      if (res.conversationId !== conversationId) {
         setConversationId(res.conversationId);
         if (typeof window !== "undefined") {
           localStorage.setItem(`zalisk_public_conv_${company.slug}`, res.conversationId);
@@ -745,7 +961,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                   return (
                     <div
                       key={m.id}
-                      className={`flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
+                      className={`group flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
                     >
                       <div className="flex items-center gap-1.5 mb-1 px-1 text-[11px] font-medium text-slate-600">
                         {isCustomer ? (
@@ -763,6 +979,24 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                         <span suppressHydrationWarning className="font-mono text-[11px] text-slate-500">
                           {m.time}
                         </span>
+                        {m.id !== "msg-welcome" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyTarget({
+                                id: m.id,
+                                senderName: isCustomer ? "Vous" : m.senderName || company.name,
+                                preview: m.text || "Pièce jointe",
+                              });
+                              textareaRef.current?.focus();
+                            }}
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity ml-1 p-0.5 rounded hover:bg-black/[0.06] text-slate-500 hover:text-slate-800 cursor-pointer"
+                            title="Répondre à ce message"
+                            aria-label="Répondre à ce message"
+                          >
+                            <CornerUpLeft className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
 
                       <div
@@ -786,6 +1020,18 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                               }
                         }
                       >
+                        {m.replyTo && (
+                          <div
+                            className={`mb-2 px-2.5 py-1.5 rounded-xl border-l-2 text-[11px] ${
+                              isCustomer
+                                ? "bg-white/15 border-white/60 text-white/95"
+                                : "bg-slate-50 border-slate-400 text-slate-700"
+                            }`}
+                          >
+                            <p className="font-semibold truncate">{m.replyTo.senderName}</p>
+                            <p className="truncate opacity-85">{m.replyTo.preview}</p>
+                          </div>
+                        )}
                         {m.text && <p className="whitespace-pre-line break-words">{m.text}</p>}
 
                         {/* Pièces jointes réelles */}
@@ -857,8 +1103,9 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                         )}
 
                         {isCustomer && !m.failed && (
-                          <div className="flex items-center justify-end gap-1 mt-1 text-[11px] opacity-80">
-                            <CheckCheck className="w-3.5 h-3.5" />
+                          <div className="flex items-center justify-end gap-1 mt-1 text-[10px] opacity-80">
+                            <Check className="w-3 h-3" />
+                            <span>{m.id.startsWith("usr-") ? "Envoi…" : "Envoyé"}</span>
                           </div>
                         )}
                       </div>
@@ -873,6 +1120,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                                 messageId: m.id,
                                 text: m.retryPayload!.text,
                                 attachments: m.retryPayload!.attachments,
+                                replyTo: m.retryPayload!.replyTo,
                               })
                             }
                             className="inline-flex items-center gap-1 underline font-semibold hover:text-rose-900 cursor-pointer"
@@ -885,6 +1133,23 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                     </div>
                   );
                 })}
+
+                {enterpriseTyping.active && (
+                  <div className="flex flex-col items-start">
+                    <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-[20px] rounded-bl-[4px] bg-white border border-black/[0.08] shadow-sm text-xs text-slate-600">
+                      <span className="inline-flex items-center gap-1" aria-hidden="true">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.25s]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.12s]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                      </span>
+                      <span className="font-medium text-slate-700">
+                        {enterpriseTyping.agentName
+                          ? `${enterpriseTyping.agentName} écrit…`
+                          : "L'entreprise écrit…"}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 {isSending && (
                   <div className="flex items-center justify-end px-2 text-xs text-slate-600 font-medium">
@@ -1124,6 +1389,27 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                   </div>
                 )}
 
+                {replyTarget && (
+                  <div className="px-4 py-2 flex items-center justify-between gap-2 bg-slate-50 border-b border-black/[0.06] rounded-t-[28px] text-xs">
+                    <div className="flex items-center gap-2 min-w-0 border-l-2 pl-2.5" style={{ borderColor: "var(--company-primary)" }}>
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#1D1D1F] truncate">
+                          Répondre à {replyTarget.senderName}
+                        </p>
+                        <p className="text-slate-500 truncate text-[11px]">{replyTarget.preview}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReplyTarget(null)}
+                      aria-label="Annuler la réponse ciblée"
+                      className="p-1 rounded-full hover:bg-black/[0.06] text-slate-500 hover:text-slate-800 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
                 {attachments.length > 0 && (
                   <div className="p-3 pb-1.5 flex flex-wrap gap-2 border-b border-black/[0.05]">
                     {attachments.map((att) => (
@@ -1187,6 +1473,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                     value={input}
                     onChange={handleInputChange}
                     onKeyDown={handleKeyDown}
+                    onBlur={stopCustomerTypingNow}
                     onPaste={handlePaste}
                     aria-label={`Message pour ${company.name}`}
                     placeholder={`Écrivez votre message à ${company.name}...`}

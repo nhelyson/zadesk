@@ -79,9 +79,12 @@ export default function AgentProfilePage() {
   );
 
   const [availability, setAvailability] = useState<AvailabilityState>('AVAILABLE');
+  const [autoAssignmentEnabled, setAutoAssignmentEnabled] = useState(true);
   const [maxCapacity, setMaxCapacity] = useState(10);
   const [notificationApp, setNotificationApp] = useState(true);
   const [notificationEmail, setNotificationEmail] = useState(true);
+
+  const canToggleOwnParticipation = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
 
   const fetchProfile = useCallback(async () => {
     if (!currentWorkspace?.id) return;
@@ -95,6 +98,11 @@ export default function AgentProfilePage() {
             ? data.availability
             : 'AVAILABLE'
         );
+        setAutoAssignmentEnabled(
+          typeof data.autoAssignmentEnabled === 'boolean'
+            ? data.autoAssignmentEnabled
+            : userRole === 'AGENT'
+        );
         setMaxCapacity(data.maxCapacity || 10);
         setNotificationApp(data.notificationApp !== false);
         setNotificationEmail(data.notificationEmail !== false);
@@ -107,7 +115,7 @@ export default function AgentProfilePage() {
     } finally {
       setLoading(false);
     }
-  }, [currentWorkspace?.id]);
+  }, [currentWorkspace?.id, userRole]);
 
   useEffect(() => {
     fetchProfile();
@@ -119,12 +127,22 @@ export default function AgentProfilePage() {
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await agentApi.updateProfile(currentWorkspace.id, {
+      const payload: {
+        availability: AvailabilityState;
+        maxCapacity: number;
+        notificationApp: boolean;
+        notificationEmail: boolean;
+        autoAssignmentEnabled?: boolean;
+      } = {
         availability,
         maxCapacity: Number(maxCapacity),
         notificationApp,
         notificationEmail,
-      });
+      };
+      if (canToggleOwnParticipation) {
+        payload.autoAssignmentEnabled = autoAssignmentEnabled;
+      }
+      const res = await agentApi.updateProfile(currentWorkspace.id, payload);
       if (res?.profile) {
         setProfile(res.profile);
       }
@@ -177,8 +195,8 @@ export default function AgentProfilePage() {
       </div>
 
       {/* Bloc 1 : Présence détectée & État administratif (lecture seule) */}
-      <div className="p-5 rounded-xl bg-white border border-[#E5E4DF] space-y-4">
-        <div className="flex items-center justify-between border-b border-[#E5E4DF] pb-3">
+      <div className="rounded-xl bg-white border border-[#E5E4DF] overflow-hidden">
+        <div className="px-5 py-3 flex items-center justify-between border-b border-[#E5E4DF]">
           <div className="flex items-center gap-2">
             <User className="w-4 h-4 text-slate-400" />
             <h2 className="text-xs font-bold text-[#0D1B3D]">
@@ -188,9 +206,9 @@ export default function AgentProfilePage() {
           <span className="text-[11px] text-slate-400">Lecture seule</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="p-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] space-y-1">
-            <span className="text-[10px] font-medium text-slate-400 block">
+        <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E4DF] text-xs bg-[#FAFAF8]/50">
+          <div className="px-5 py-3.5 space-y-1">
+            <span className="text-[10.5px] font-medium text-slate-400 block">
               Présence détectée par Zalisk
             </span>
             <div className="flex items-center gap-2 font-bold text-[#0D1B3D]">
@@ -200,8 +218,8 @@ export default function AgentProfilePage() {
             <p className="text-[11px] text-slate-500">{presenceMeta.desc}</p>
           </div>
 
-          <div className="p-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] space-y-1">
-            <span className="text-[10px] font-medium text-slate-400 block">
+          <div className="px-5 py-3.5 space-y-1">
+            <span className="text-[10.5px] font-medium text-slate-400 block">
               État administratif du compte
             </span>
             <p className="font-bold text-[#0D1B3D]">{accountLabel}</p>
@@ -264,6 +282,34 @@ export default function AgentProfilePage() {
               className="w-full h-9 px-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-xs font-semibold text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D]"
             />
           </div>
+
+          {canToggleOwnParticipation && (
+            <div className="pt-3 border-t border-[#F0EFEA] flex items-center justify-between gap-4">
+              <div>
+                <span className="text-xs font-bold text-[#0D1B3D] block">
+                  Recevoir automatiquement les demandes clients
+                </span>
+                <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">
+                  Par défaut, votre rôle de supervision vous permet de consulter et superviser sans recevoir automatiquement la file. Activez cette option pour traiter les nouvelles conversations avec l&apos;équipe (sans modifier vos droits).
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoAssignmentEnabled}
+                onClick={() => setAutoAssignmentEnabled((prev) => !prev)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                  autoAssignmentEnabled ? 'bg-[#0D1B3D]' : 'bg-slate-200'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${
+                    autoAssignmentEnabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Bloc 3 : Compétences (lecture seule pour le conseiller) */}

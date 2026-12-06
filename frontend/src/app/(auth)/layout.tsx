@@ -47,7 +47,7 @@ export default function AuthLayout({
       {/* Footer */}
       <footer className="w-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-12 py-5 text-[12px] text-slate-400 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-200/80">
         <div className="flex items-center gap-2">
-          <span>© {new Date().getFullYear()} Zadesk</span>
+          <span>© {new Date().getFullYear()} Zalisk</span>
           <span>•</span>
           <Link href="#" className="hover:text-slate-700 transition-colors underline-offset-2 hover:underline">
             Conditions d&apos;utilisation

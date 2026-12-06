@@ -15,7 +15,7 @@ export const AuthHeroBanner: React.FC = () => {
         <div className="relative w-full h-[580px] xl:h-[620px] rounded-[32px] overflow-hidden border border-slate-200/90 shadow-2xl shadow-slate-300/50 group bg-slate-900">
           <img
             src="/images/auth-login-hero.jpg"
-            alt="Jeune fille souriante au pont — Fidélité et sérénité avec Zadesk"
+            alt="Jeune fille souriante au pont — Fidélité et sérénité avec Zalisk"
             className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 ease-out"
           />
           {/* Subtle gradient overlay */}
@@ -36,7 +36,7 @@ export const AuthHeroBanner: React.FC = () => {
               </span>
             </div>
             <p className="text-xs font-bold text-slate-900 leading-relaxed">
-              « Zadesk permet à nos clients de recevoir des réponses instantanées et de retrouver leur historique en un clic. »
+              « Zalisk permet à nos clients de recevoir des réponses instantanées et de retrouver leur historique en un clic. »
             </p>
             <p className="text-[11px] text-slate-500 font-medium">
               Mamadou T. • Responsable Expérience Client
@@ -89,7 +89,7 @@ export const AuthHeroBanner: React.FC = () => {
       <div className="relative w-full h-[580px] xl:h-[620px] rounded-[32px] overflow-hidden border border-slate-200/90 shadow-2xl shadow-slate-300/50 group bg-slate-900">
         <img
           src="/images/auth-hero.jpg"
-          alt="Entrepreneure souriante et accueillante utilisant Zadesk"
+          alt="Entrepreneure souriante et accueillante utilisant Zalisk"
           className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-700 ease-out"
         />
         {/* Subtle gradient overlay */}

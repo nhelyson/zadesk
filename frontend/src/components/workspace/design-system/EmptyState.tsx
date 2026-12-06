@@ -27,30 +27,24 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   return (
     <div
       className={cn(
-        "relative rounded-2xl border border-dashed border-slate-300/80 bg-slate-50/50 p-8 sm:p-12 text-center flex flex-col items-center justify-center overflow-hidden",
+        "relative rounded-xl border border-dashed border-[#D8D6CE] bg-[#FAFAF8] p-8 sm:p-10 text-center flex flex-col items-center justify-center overflow-hidden",
         className
       )}
     >
-      {/* Trame de fond subtile */}
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 opacity-[0.03] pointer-events-none bg-[radial-gradient(#0D1B3D_1px,transparent_1px)] [background-size:16px_16px]"
-      />
-
       {Icon && (
-        <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex items-center justify-center text-slate-500 mb-4 shrink-0">
-          <Icon className="w-5 h-5" />
+        <div className="w-10 h-10 rounded-xl bg-white border border-[#E5E4DF] flex items-center justify-center text-slate-500 mb-3 shrink-0">
+          <Icon className="w-4 h-4" />
         </div>
       )}
 
-      <h4 className="text-sm sm:text-base font-bold text-slate-800 tracking-tight mb-1.5">
+      <h4 className="text-sm font-bold text-[#0D1B3D] tracking-tight mb-1">
         {title}
       </h4>
-      <p className="text-xs sm:text-sm text-slate-500 max-w-md leading-relaxed mb-5">
+      <p className="text-xs text-slate-500 max-w-md leading-relaxed mb-4">
         {description}
       </p>
 
-      {action && <div className="mt-1">{action}</div>}
+      {action && <div className="mt-0.5">{action}</div>}
     </div>
   );
 };

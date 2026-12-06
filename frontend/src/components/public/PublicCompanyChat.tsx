@@ -195,7 +195,7 @@ export function PublicCompanyChat({ company }: PublicCompanyChatProps) {
         <div className="flex items-center justify-center">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-800 shadow-2xs">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span>Portail client officiel vérifié par Zadesk — Aucun compte requis</span>
+            <span>Portail client officiel vérifié par Zalisk — Aucun compte requis</span>
           </div>
         </div>
 
@@ -330,7 +330,7 @@ export function PublicCompanyChat({ company }: PublicCompanyChatProps) {
         <div className="flex items-center justify-between text-[11px] text-slate-400 px-1 pt-0.5">
           <span className="flex items-center gap-1">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Canal SAV Zadesk sécurisé</span>
+            <span>Canal SAV Zalisk sécurisé</span>
           </span>
           <span className="hidden sm:inline">Appuyez sur Entrée pour envoyer</span>
         </div>

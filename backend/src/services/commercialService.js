@@ -8,6 +8,11 @@ import {
   recordConsumedFinancialProof,
   mintSimulationProofForTesting,
 } from "../security/financialTrustAuthority.js";
+import {
+  recordWorkspaceActivitySafe,
+  triggerAuditRelayAsync,
+  AUDIT_ACTIONS,
+} from "./activityAuditService.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -686,6 +691,8 @@ export async function requestPlanDowngrade(userId, {
     });
   });
 
+  triggerAuditRelayAsync(workspaceId);
+
   // 6. Absolute Invariant Enforcement:
   // ZERO IMMEDIATE RESOURCE DEACTIVATION OR REVOCATION.
   // Current plan rights, establishments, and invitations remain 100% functional.
@@ -809,6 +816,9 @@ export async function cancelPlanDowngrade(userId, { workspaceId }) {
       message: "La demande de rétrogradation a été annulée avec succès. Vos conditions actuelles sont maintenues.",
       request: updatedRecord,
     };
+  }).then((res) => {
+    triggerAuditRelayAsync(workspaceId);
+    return res;
   });
 }
 
@@ -914,6 +924,21 @@ export async function applyScheduledDowngrade(workspaceId) {
     // 5. Apply non-destructive adjustments at due date
     // - Reversible suspension of surplus members (Phase D.1)
     if (Array.isArray(request.retainedMemberIds) && request.retainedMemberIds.length > 0) {
+      const membersToSuspend = tx.membership.findMany
+        ? await tx.membership.findMany({
+            where: {
+              workspaceId,
+              status: "ACTIVE",
+              role: { not: "OWNER" },
+              AND: [
+                { id: { notIn: request.retainedMemberIds } },
+                { userId: { notIn: request.retainedMemberIds } },
+              ],
+            },
+            select: { id: true, userId: true },
+          })
+        : [];
+
       await tx.membership.updateMany({
         where: {
           workspaceId,
@@ -930,6 +955,25 @@ export async function applyScheduledDowngrade(workspaceId) {
           suspendedReason: "COMMERCIAL_DOWNGRADE",
         },
       });
+
+      for (const m of membersToSuspend) {
+        await recordWorkspaceActivitySafe(tx, {
+          workspaceId,
+          userId: request.requestedByUserId || null,
+          actorType: "WORKER",
+          category: "TEAM",
+          action: AUDIT_ACTIONS.MEMBER_SUSPENDED,
+          entityType: "MEMBERSHIP",
+          entityId: m.id,
+          severity: "WARNING",
+          retentionClass: "SENSITIVE",
+          source: "COMMERCIAL_DOWNGRADE",
+          previousValue: { status: "ACTIVE" },
+          newValue: { status: "SUSPENDED" },
+          details: { targetUserId: m.userId, reason: "COMMERCIAL_DOWNGRADE" },
+          triggerRelay: false,
+        });
+      }
     }
 
     // - Deactivate surplus secondary establishments
@@ -991,6 +1035,9 @@ export async function applyScheduledDowngrade(workspaceId) {
       targetPlanId: request.targetPlanId,
       appliedAt: appliedRecord.appliedAt,
     };
+  }).then((res) => {
+    triggerAuditRelayAsync(workspaceId);
+    return res;
   });
 }
 
@@ -1624,6 +1671,23 @@ export async function confirmPaymentAndApplyUpgrade(actingUserId, {
       },
     });
 
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: actingUserId || null,
+      actorType: source === "SASPAY_SECURE_WEBHOOK" ? "WEBHOOK" : "SYSTEM",
+      category: "BILLING",
+      action: AUDIT_ACTIONS.SUBSCRIPTION_UPGRADED,
+      entityType: "SUBSCRIPTION",
+      entityId: updatedSub.id,
+      severity: "WARNING",
+      retentionClass: "SENSITIVE",
+      source: source || "SERVER_VERIFIED_GATEWAY",
+      previousValue: { plan: oldPlan },
+      newValue: { plan: intent.targetPlan, version: updatedSub.version },
+      details: { amountXaf, currency, receiptId: receipt.id },
+      triggerRelay: false,
+    });
+
     // 11. Réactivation sélective des membres suspendus pour COMMERCIAL_DOWNGRADE
     const { reactivateCommercialSuspensions } = await import("./workspaceService.js");
     let reactivationResult = null;
@@ -1655,7 +1719,9 @@ export async function confirmPaymentAndApplyUpgrade(actingUserId, {
   if (externalTx) {
     return await executeUpgrade(externalTx);
   }
-  return await prisma.$transaction(executeUpgrade);
+  const upgradeRes = await prisma.$transaction(executeUpgrade);
+  triggerAuditRelayAsync(workspaceId);
+  return upgradeRes;
 }
 
 const PLAN_UPGRADE_ORDER = ["DECOUVERTE", "STARTER", "PRO", "ENTREPRISE"];

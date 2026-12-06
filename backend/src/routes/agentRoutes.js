@@ -22,16 +22,32 @@ router.patch("/tickets/:ticketId", agentController.updateTicket);
 router.post("/tickets/:ticketId/share", agentController.shareTicket);
 router.post("/tickets/:ticketId/reassign", agentController.reassignTicket);
 
-// 3. Conversations (Internal & Operational without WhatsApp)
+// 3. Conversations (Centralized assignment, sharing, reassignment, assistance & ticket link)
 router.get("/conversations", agentController.getConversations);
 router.post("/conversations", agentController.createConversation);
+router.post("/conversations/rebalance", agentController.rebalanceConversations);
 router.get("/conversations/:conversationId", agentController.getConversation);
+router.patch("/conversations/:conversationId/status", agentController.updateConversationStatus);
+router.post("/conversations/:conversationId/ticket", agentController.linkConversationTicket);
+router.post("/conversations/:conversationId/reassign", agentController.reassignConversation);
+router.get("/conversations/:conversationId/assignments", agentController.getConversationAssignments);
+router.get("/conversations/:conversationId/shares", agentController.listConversationShares);
+router.post("/conversations/:conversationId/share", agentController.shareConversation);
+router.delete("/conversations/:conversationId/share/:agentId", agentController.revokeConversationShare);
+router.post("/conversations/:conversationId/assistance", agentController.requestConversationAssistance);
 router.get("/conversations/:conversationId/attachments/:fileName", agentController.getConversationAttachment);
 router.post("/conversations/:conversationId/messages", agentController.sendConversationMessage);
+router.post("/conversations/:conversationId/typing", agentController.postConversationTyping);
+router.post("/conversations/:conversationId/read", agentController.markConversationRead);
+router.post("/conversations/:conversationId/unread", agentController.markConversationUnread);
 router.post("/conversations/:conversationId/customer-messages", agentController.receiveCustomerMessage);
 
-// 4. Real-time Pulse Constellation Stream (SSE)
+// 4. Real-time Pulse Constellation Stream (SSE) & Global Notifications / Badges
 router.get("/pulse/stream", agentController.streamPulse);
+router.get("/badges", agentController.getWorkspaceBadges);
+router.get("/notifications", agentController.getNotifications);
+router.post("/notifications/read-all", agentController.markAllNotificationsRead);
+router.post("/notifications/:notificationId/read", agentController.markNotificationRead);
 
 // 4b. Background Web Push Subscriptions for Agents
 router.get("/push/vapid-key", agentController.getPushVapidKey);

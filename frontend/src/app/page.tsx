@@ -13,8 +13,8 @@ import { Footer } from "@/components/landing/Footer";
 import { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Zadesk — Votre SAV, plus simple, plus humain",
-  description: "Offrez à vos clients un service après-vente disponible, réactif et personnalisé. Zadesk vous permet de répondre à leurs demandes, de les accompagner au quotidien et d'assurer un suivi attentif jusqu'à la résolution de chaque problème.",
+  title: "Zalisk — Votre SAV, plus simple, plus humain",
+  description: "Offrez à vos clients un service après-vente disponible, réactif et personnalisé. Zalisk vous permet de répondre à leurs demandes, de les accompagner au quotidien et d'assurer un suivi attentif jusqu'à la résolution de chaque problème.",
 };
 
 

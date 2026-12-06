@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -44,6 +45,7 @@ export function OverviewOperationsPanel({
 }: OverviewOperationsPanelProps) {
   const [activeTab, setActiveTab] = useState<OperationsTab>('QUEUE');
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('ALL');
+  const prefersReducedMotion = useReducedMotion();
 
   const navLinkProps = (href: string) =>
     onNavigate
@@ -135,7 +137,15 @@ export function OverviewOperationsPanel({
                   {tab.count}
                 </span>
                 {active && (
-                  <span className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-[#0D1B3D]" />
+                  <motion.span
+                    layoutId="zalisk-overview-tab-underline"
+                    transition={
+                      prefersReducedMotion
+                        ? { duration: 0.01 }
+                        : { type: 'spring', bounce: 0, duration: 0.3 }
+                    }
+                    className="absolute left-0 right-0 bottom-0 h-[2px] rounded-full bg-[#0D1B3D]"
+                  />
                 )}
               </button>
             );
@@ -154,31 +164,45 @@ export function OverviewOperationsPanel({
 
         <div className="flex items-center gap-2">
           {activeTab === 'QUEUE' && (
-            <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-full bg-[#EAE8E1]/85 border border-[#0D1B3D]/7">
               {[
                 { id: 'ALL' as const, label: 'Tous' },
                 { id: 'WAITING' as const, label: 'À assigner' },
                 { id: 'PROGRESS' as const, label: 'En cours' },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setQueueFilter(tab.id)}
-                  className={`px-3 min-h-[30px] rounded-full text-xs transition-colors cursor-pointer ${
-                    queueFilter === tab.id
-                      ? 'bg-white text-[#0D1B3D] font-semibold border border-[#E5E4DF] shadow-[0_1px_2px_rgba(13,27,61,0.04)]'
-                      : 'text-slate-500 hover:text-[#0D1B3D] font-medium'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              ].map((tab) => {
+                const selected = queueFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setQueueFilter(tab.id)}
+                    className={`relative px-3 h-7 rounded-full text-xs transition-colors active:scale-[0.97] cursor-pointer ${
+                      selected
+                        ? 'text-[#0D1B3D] font-semibold'
+                        : 'text-slate-500 hover:text-[#0D1B3D] font-medium'
+                    }`}
+                  >
+                    {selected && (
+                      <motion.span
+                        layoutId="zalisk-overview-queue-filter"
+                        transition={
+                          prefersReducedMotion
+                            ? { duration: 0.01 }
+                            : { type: 'spring', bounce: 0.06, duration: 0.3 }
+                        }
+                        className="absolute inset-0 rounded-full bg-white border border-[#0D1B3D]/8 shadow-[0_1px_2px_rgba(13,27,61,0.08)]"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
 
           <Link
             {...navLinkProps(headerActionHref)}
-            className="text-xs font-medium text-slate-500 hover:text-[#0D1B3D] pl-2 min-h-[30px] inline-flex items-center gap-1 transition-colors"
+            className="text-xs font-semibold text-slate-500 hover:text-[#0D1B3D] pl-2 min-h-[30px] inline-flex items-center gap-1 transition-colors"
           >
             <span>{headerActionLabel}</span>
             <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
@@ -186,8 +210,8 @@ export function OverviewOperationsPanel({
         </div>
       </div>
 
-      {/* Surface épurée sans traits de tableau ni boîtes imbriquées */}
-      <div className="flex-1 rounded-2xl bg-white border border-[#E5E4DF] px-4 sm:px-5 py-4 flex flex-col justify-between">
+      {/* Surface élevée avec profondeur Apple / Antigravity */}
+      <div className="flex-1 rounded-2xl zalisk-surface px-4 sm:px-5 py-4 flex flex-col justify-between">
         {activeTab === 'QUEUE' && (
           <>
             {visibleQueue.length === 0 ? (
@@ -197,14 +221,14 @@ export function OverviewOperationsPanel({
               </div>
             ) : (
               <div className="flex-1 flex flex-col">
-                <div className="grid grid-cols-12 items-center gap-3 px-2.5 pb-2 text-[11px] font-medium text-slate-400">
+                <div className="grid grid-cols-12 items-center gap-3 px-2.5 pb-2 border-b border-[#E5E4DF]/70 text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
                   <div className="col-span-6 sm:col-span-5">Client</div>
                   <div className="hidden sm:block sm:col-span-4">Demande</div>
                   <div className="col-span-3 sm:col-span-1 text-right">Délai</div>
                   <div className="col-span-3 sm:col-span-2 text-right">État</div>
                 </div>
 
-                <div className="flex-1 flex flex-col justify-evenly gap-1">
+                <div className="flex-1 divide-y divide-[#E5E4DF]/60">
                   {visibleQueue.map((item) => {
                     const isWaiting = item.status === 'À assigner';
                     const isUrgent =
@@ -216,23 +240,23 @@ export function OverviewOperationsPanel({
                     return (
                       <Link
                         key={item.id}
-                        {...navLinkProps('/app/conversations')}
-                        className="grid grid-cols-12 items-center gap-3 px-2.5 py-2.5 rounded-xl hover:bg-[#FAFAF8] transition-colors group"
+                        {...navLinkProps(`/app/conversations?id=${encodeURIComponent(item.id)}`)}
+                        className="grid grid-cols-12 items-center gap-3 px-3 py-3 -mx-1 rounded-xl hover:bg-[#F7F6F1] active:scale-[0.995] transition-all group"
                       >
                         <div className="col-span-6 sm:col-span-5 flex items-center gap-3 min-w-0">
                           <div
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shrink-0 ${
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] ${
                               isUrgent
                                 ? 'bg-rose-950 text-white'
                                 : isWaiting
                                 ? 'bg-[#0D1B3D] text-white'
-                                : 'bg-[#F4F3EF] text-[#0D1B3D]'
+                                : 'bg-[#F4F3EE] text-[#0D1B3D] border border-[#0D1B3D]/8'
                             }`}
                           >
                             {initial}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#0D1B3D] truncate group-hover:underline">
+                            <div className="text-[13px] font-semibold text-[#0D1B3D] truncate group-hover:text-[#152C61]">
                               {item.customerName}
                             </div>
                             <div className="text-[11px] font-mono text-slate-400 truncate">
@@ -241,7 +265,7 @@ export function OverviewOperationsPanel({
                           </div>
                         </div>
 
-                        <div className="hidden sm:block sm:col-span-4 text-xs text-slate-600 truncate">
+                        <div className="hidden sm:block sm:col-span-4 text-[12.5px] text-slate-600 truncate">
                           {item.subject}
                         </div>
 
@@ -251,12 +275,12 @@ export function OverviewOperationsPanel({
 
                         <div className="col-span-3 sm:col-span-2 text-right whitespace-nowrap">
                           <span
-                            className={`text-xs font-semibold ${
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
                               isUrgent
-                                ? 'text-rose-700'
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200/70'
                                 : isWaiting
-                                ? 'text-amber-700'
-                                : 'text-[#15803D]'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                                : 'bg-emerald-50/90 text-[#15803D] border border-emerald-200/60'
                             }`}
                           >
                             {isUrgent ? 'Prioritaire' : item.status}

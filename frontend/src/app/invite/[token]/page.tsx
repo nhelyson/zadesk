@@ -176,7 +176,7 @@ export default function AcceptInvitationPage() {
 
             <div className="space-y-2">
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                Invitation d’équipe Zadesk
+                Invitation d’équipe Zalisk
               </span>
               <h1 className="text-xl font-bold text-slate-900">
                 Rejoignez {invitation?.workspace.name}
@@ -261,7 +261,7 @@ export default function AcceptInvitationPage() {
                       className="w-full py-2.5 text-xs font-bold shadow-md shadow-emerald-500/20"
                       leftIcon={<UserPlus className="w-4 h-4" />}
                     >
-                      Nouveau sur Zadesk : Créer mon compte
+                      Nouveau sur Zalisk : Créer mon compte
                     </Button>
                   </Link>
 

@@ -1,4 +1,3 @@
-import crypto from "crypto";
 import { 
   registerUser, 
   loginUser, 
@@ -10,15 +9,24 @@ import {
   NEUTRAL_AUTH_ERROR_MESSAGE
 } from "../services/authService.js";
 import { setSessionCookie, clearSessionCookie } from "../services/sessionService.js";
-import { verifyTurnstileToken } from "../services/turnstileService.js";
-import { cacheService } from "../cache/cacheService.js";
+import {
+  validateLoginBotGuards,
+  assertAccountNotLocked,
+  recordLoginFailure,
+  clearLoginFailures,
+  notifyIfUnrecognizedLogin,
+} from "../services/loginSecurityService.js";
 import { formatPublicUser, successResponse } from "../utils/response.js";
 import { env } from "../config/env.js";
-import { revokeSessionPresence } from "../services/presenceService.js";
+import {
+  revokeSessionPresence,
+  consumeSessionActiveWorkspaces,
+  getUserPresence,
+  hashSessionToken,
+} from "../services/presenceService.js";
+import { recordWorkspaceActivitySafe, AUDIT_ACTIONS } from "../services/activityAuditService.js";
+import { prisma } from "../lib/prisma.js";
 import { logger } from "../utils/logger.js";
-
-const MAX_FAILED_LOGINS_BEFORE_CAPTCHA = 3;
-const FAILED_LOGIN_TTL_SECONDS = 900; // 15 minutes
 
 /**
  * Register step 1: Validate input, create unverified user, send OTP
@@ -36,7 +44,7 @@ export async function register(req, res, next) {
     const isLocal = env.FRONTEND_URL.includes("localhost") || env.FRONTEND_URL.includes("127.0.0.1");
     let message = "Compte pré-créé. Un code de vérification à 6 chiffres a été envoyé à votre adresse email.";
     if (result.devCode && isLocal) {
-      message = `Quota email atteint (100/j). En local, votre code OTP est : ${result.devCode}`;
+      message = `Service d'email indisponible en local. Utilisez ce code OTP de test : ${result.devCode}`;
     }
 
     return successResponse(
@@ -57,74 +65,54 @@ export async function register(req, res, next) {
 }
 
 /**
- * Login step 1: Validate credentials, send OTP
- * Features adaptive Cloudflare Turnstile verification after failed attempts.
+ * Login: Zero-CAPTCHA bot guards, per-account brute-force lockout, direct session,
+ * and non-blocking Version B alert email on new device or new IP.
+ * (Turnstile intentionally kept disabled on /login to prevent verification loops.)
  */
 export async function login(req, res, next) {
-  // Use Express-sanitized req.ip (backed by app.set('trust proxy', 1) and Nginx)
-  // to prevent client-spoofed X-Forwarded-For headers from bypassing the failed login counter
   const clientIp = req.ip || req.socket?.remoteAddress || "unknown";
-
-  const { email, password, turnstileToken } = req.body;
-  const emailHash = crypto.createHash("sha256").update(email.toLowerCase().trim()).digest("hex");
-  const failedAttemptsKey = `auth:failed_logins:${clientIp}:${emailHash}`;
+  const { email, password, website, formLoadedAt } = req.body;
 
   try {
-    const failedCount = (await cacheService.get(failedAttemptsKey)) || 0;
+    validateLoginBotGuards({ website, formLoadedAt });
+    await assertAccountNotLocked(email);
 
-    // Turnstile désactivé temporairement
-    /*
-    if (failedCount >= MAX_FAILED_LOGINS_BEFORE_CAPTCHA) {
-      if (!turnstileToken) {
-        return res.status(403).json({
-          success: false,
-          requiresCaptcha: true,
-          message: "Trop de tentatives de connexion échouées. Veuillez valider le test de sécurité pour continuer.",
-          code: "CAPTCHA_REQUIRED",
-        });
-      }
-    }
-    */
-
-    const result = await loginUser({
+    const { user, sessionToken, expiresAt } = await loginUser({
       email,
       password,
     });
 
-    // Reset failed attempts upon successful authentication
-    await cacheService.del(failedAttemptsKey);
+    await clearLoginFailures({ clientIp, email });
+    setSessionCookie(res, sessionToken, expiresAt);
 
-    const isLocal = env.FRONTEND_URL.includes("localhost") || env.FRONTEND_URL.includes("127.0.0.1");
-    let message = "Identifiants valides. Un code de vérification à 6 chiffres a été envoyé à votre adresse email.";
-    if (result.devCode && isLocal) {
-      message = `Quota email atteint (100/j). En local, votre code OTP est : ${result.devCode}`;
-    }
+    // Fire-and-forget security notification on unrecognized device/IP (never blocks sign-in)
+    void notifyIfUnrecognizedLogin({
+      user,
+      ipAddress: clientIp,
+      userAgent: req.headers["user-agent"],
+    });
+
+    const hasWorkspace = Boolean(user.memberships && user.memberships.length > 0);
+    const redirectTo = hasWorkspace ? "/app" : "/app/onboarding";
 
     return successResponse(res, {
-      requiresOtp: true,
-      tempToken: result.tempToken,
-      email: result.email,
-      purpose: result.purpose,
-      message,
-      devCode: isLocal ? result.devCode : undefined,
+      message: "Connexion réussie.",
+      user: formatPublicUser(user),
+      hasWorkspace,
+      redirectTo,
     });
   } catch (error) {
-    // Record failed login attempt in cache
-    const currentFailed = ((await cacheService.get(failedAttemptsKey)) || 0) + 1;
-    await cacheService.set(failedAttemptsKey, currentFailed, FAILED_LOGIN_TTL_SECONDS);
-
-    const requiresCaptchaNow = currentFailed >= MAX_FAILED_LOGINS_BEFORE_CAPTCHA;
-
-    if (requiresCaptchaNow) {
-      return res.status(error.statusCode || 401).json({
-        success: false,
-        requiresCaptcha: true,
-        message: error.message || "Identifiants incorrects.",
-        code: "INVALID_CREDENTIALS",
-      });
+    if (
+      error instanceof AuthError &&
+      (error.code === "BOT_DETECTED" ||
+        error.code === "BOT_TIMING" ||
+        error.code === "ACCOUNT_TEMPORARILY_LOCKED")
+    ) {
+      return next(error);
     }
 
-    next(error);
+    await recordLoginFailure({ clientIp, email }).catch(() => {});
+    return next(error);
   }
 }
 
@@ -168,10 +156,17 @@ export async function resendOtp(req, res, next) {
       purpose,
     });
 
+    const isLocal = env.FRONTEND_URL.includes("localhost") || env.FRONTEND_URL.includes("127.0.0.1");
+    let message = "Un nouveau code de vérification a été envoyé par email.";
+    if (result.devCode && isLocal) {
+      message = `Service d'email indisponible en local. Utilisez ce nouveau code OTP de test : ${result.devCode}`;
+    }
+
     return successResponse(res, {
-      message: "Un nouveau code de vérification a été envoyé par email.",
+      message,
       tempToken: result.tempToken,
       expiresAt: result.expiresAt,
+      devCode: isLocal ? result.devCode : undefined,
     });
   } catch (error) {
     next(error);
@@ -196,6 +191,14 @@ export async function googleAuth(req, res, next) {
     const { user, sessionToken, expiresAt, isNewUser } = await authenticateWithGoogle(credential, mode);
 
     setSessionCookie(res, sessionToken, expiresAt);
+
+    if (!isNewUser) {
+      void notifyIfUnrecognizedLogin({
+        user,
+        ipAddress: req.ip || req.socket?.remoteAddress || "unknown",
+        userAgent: req.headers["user-agent"],
+      });
+    }
 
     const hasWorkspace = Boolean(user.memberships && user.memberships.length > 0);
     const redirectTo = hasWorkspace ? "/app" : "/app/onboarding";
@@ -231,11 +234,72 @@ export async function googleAuth(req, res, next) {
 export async function logout(req, res, next) {
   try {
     const sessionToken = req.sessionToken;
+    const userId = req.user?.id || null;
     if (sessionToken) {
-      await Promise.all([
+      const [_, presenceRevokeRes, activeWsIds] = await Promise.all([
         logoutUser(sessionToken),
-        revokeSessionPresence(sessionToken).catch(() => {}),
+        revokeSessionPresence(sessionToken).catch(() => ({ affectedWorkspaces: [] })),
+        consumeSessionActiveWorkspaces(sessionToken).catch(() => []),
       ]);
+
+      const wsIdsToAudit = new Set([
+        ...(activeWsIds || []),
+        ...((presenceRevokeRes?.affectedWorkspaces || []).map((w) => w.workspaceId)),
+      ]);
+
+      if (userId && wsIdsToAudit.size > 0) {
+        const clientIp = req.ip || req.socket?.remoteAddress || null;
+        const userAgent = req.headers["user-agent"] || null;
+        const sessionHash = hashSessionToken(sessionToken);
+        const activeMemberships = await prisma.membership
+          .findMany({
+            where: { userId, workspaceId: { in: Array.from(wsIdsToAudit) }, status: "ACTIVE" },
+            select: { workspaceId: true },
+          })
+          .catch(() => []);
+
+        for (const m of activeMemberships) {
+          await recordWorkspaceActivitySafe(prisma, {
+            workspaceId: m.workspaceId,
+            userId,
+            actorType: "HUMAN",
+            category: "AUTH",
+            action: AUDIT_ACTIONS.WORKSPACE_SESSION_ENDED,
+            entityType: "SESSION",
+            entityId: sessionHash,
+            severity: "INFO",
+            retentionClass: "OPERATIONAL",
+            source: "WEB_APP",
+            ipAddress: clientIp,
+            userAgent,
+            idempotencyKey: `ws-sess-end:${sessionHash}:${m.workspaceId}`,
+          });
+
+          const hadPresence = (presenceRevokeRes?.affectedWorkspaces || []).some(
+            (w) => w.workspaceId === m.workspaceId
+          );
+          if (hadPresence) {
+            const remaining = await getUserPresence({ workspaceId: m.workspaceId, userId }).catch(() => null);
+            if (remaining?.state === "OFFLINE") {
+              await recordWorkspaceActivitySafe(prisma, {
+                workspaceId: m.workspaceId,
+                userId,
+                actorType: "HUMAN",
+                category: "PRESENCE",
+                action: AUDIT_ACTIONS.PRESENCE_OFFLINE_EXPLICIT,
+                entityType: "AGENT_PROFILE",
+                entityId: `${m.workspaceId}:${userId}`,
+                severity: "INFO",
+                retentionClass: "OPERATIONAL",
+                source: "WEB_APP",
+                previousValue: { state: "ONLINE" },
+                newValue: { state: "OFFLINE" },
+                details: { reason: "EXPLICIT_LOGOUT" },
+              });
+            }
+          }
+        }
+      }
     }
 
     clearSessionCookie(res);

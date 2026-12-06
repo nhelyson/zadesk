@@ -6,7 +6,7 @@ import { Logo } from "@/components/ui/Logo";
 import { usePWA } from "@/components/pwa/PWAProvider";
 import { Download, ArrowUpRight } from "lucide-react";
 
-export const Footer: React.FC<{ brandName?: string }> = ({ brandName = "Zadesk" }) => {
+export const Footer: React.FC<{ brandName?: string }> = ({ brandName = "Zalisk" }) => {
   const { isInstallable, isInstalled, promptInstall } = usePWA();
   const currentYear = new Date().getFullYear();
 
@@ -186,10 +186,10 @@ export const Footer: React.FC<{ brandName?: string }> = ({ brandName = "Zadesk" 
                 </li>
                 <li>
                   <a
-                    href="mailto:support@zadesk.com"
+                    href="mailto:support@zalisk.com"
                     className="hover:text-white transition-colors duration-150 block"
                   >
-                    support@zadesk.com
+                    support@zalisk.com
                   </a>
                 </li>
               </ul>

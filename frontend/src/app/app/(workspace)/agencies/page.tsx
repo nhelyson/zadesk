@@ -111,7 +111,7 @@ export default function EstablishmentsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [visibilityFilter, setVisibilityFilter] = useState<string>('ALL');
-  const [viewMode, setViewMode] = useState<ViewMode>('carousel');
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [photoIndex, setPhotoIndex] = useState(0);
   const [showAllServices, setShowAllServices] = useState(false);
@@ -939,7 +939,7 @@ export default function EstablishmentsPage() {
                       goToSlide(diff > 0 ? activeIndex + 1 : activeIndex - 1);
                     }
                   }}
-                  className="rounded-[26px] bg-white border border-[#E5E4DF]/90 shadow-[0_14px_38px_rgba(13,27,61,0.04)] overflow-hidden"
+                  className="rounded-xl bg-white border border-[#E5E4DF] overflow-hidden"
                 >
                   {/* Stage Top Navigation Bar */}
                   <div className="px-6 py-3.5 bg-[#FAFAF8]/80 border-b border-[#E5E4DF]/70 flex flex-wrap items-center justify-between gap-3">
@@ -1507,7 +1507,7 @@ export default function EstablishmentsPage() {
             </div>
 
             {/* Modal Step Tabs */}
-            <div className="px-6 pt-3 border-b border-[#E5E4DF] flex items-center gap-5 text-xs">
+            <div className="px-6 pt-3 border-b border-[#E5E4DF] flex items-center gap-5 text-xs overflow-x-auto no-scrollbar">
               {(
                 [
                   { id: 'identity', label: '1. Identité & Visibilité' },

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { agentApi } from '@/lib/api';
 import { pulseAudio } from '@/lib/pulseAudio';
+import type { WorkspaceNotificationItem } from '@/types/notifications';
 
 export interface PulseEventData {
   id: string;
@@ -21,13 +22,27 @@ export interface PulseEventData {
   isClientMessage?: boolean;
   status?: string;
   priority?: string;
+  actorType?: 'CUSTOMER' | 'AGENT' | string;
+  actorId?: string | null;
+  actorName?: string | null;
+  isTyping?: boolean;
+  targetUserId?: string;
+  notification?: WorkspaceNotificationItem;
+  notificationId?: string;
+  unreadCount?: number;
+  unreadConversationsCount?: number;
+  badge?: any;
 }
 
 export interface PulseNotificationItem {
   id: string;
+  notificationId?: string;
   eventId: string;
-  type: 'NEW_CONVERSATION' | 'NEW_MESSAGE';
+  type: 'NEW_CONVERSATION' | 'NEW_MESSAGE' | 'ALERT' | 'TICKET';
+  severity?: 'INFO' | 'WARNING' | 'CRITICAL' | string;
   conversationId: string;
+  pulseNodeId?: string | null;
+  actionUrl?: string | null;
   customerName: string;
   preview: string;
   category?: string;
@@ -52,12 +67,12 @@ export function usePulseStream({
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
   const [notifications, setNotifications] = useState<PulseNotificationItem[]>([]);
   const processedEventIds = useRef<Set<string>>(new Set());
+  const processedToastNotifIds = useRef<Set<string>>(new Set());
   const lastEventIdRef = useRef<string | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const reconnectTimeoutRef = useRef<any>(null);
   const retryCountRef = useRef(0);
 
-  // Store callbacks in refs to avoid re-triggering connect() on every parent render
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
   const onFullSyncNeededRef = useRef(onFullSyncNeeded);
@@ -90,109 +105,124 @@ export function usePulseStream({
       url.searchParams.set('lastEventId', lastEventIdRef.current);
     }
 
-    // EventSource with HttpOnly session cookies
     const es = new EventSource(url.toString(), { withCredentials: true });
     eventSourceRef.current = es;
 
     es.addEventListener('open', () => {
       setStatus('connected');
       retryCountRef.current = 0;
-      // Recover complete fresh state from PostgreSQL upon each connection/reconnection
       if (onFullSyncNeededRef.current) {
         onFullSyncNeededRef.current().catch(() => {});
       }
     });
 
-    es.addEventListener('connected', (e: MessageEvent) => {
+    es.addEventListener('connected', () => {
       setStatus('connected');
     });
 
-    const handleMessageEvent = (type: string, dataStr: string) => {
+    const handleMessageEvent = (_type: string, dataStr: string) => {
       try {
         const payload: PulseEventData = JSON.parse(dataStr);
         if (!payload || !payload.id) return;
 
-        // Strict Deduplication check
+        // Événement éphémère de saisie
+        if (payload.type === 'CONVERSATION_TYPING') {
+          onEventRef.current?.(payload);
+          return;
+        }
+
+        // Déduplication stricte des événements SSE
         if (processedEventIds.current.has(payload.id)) {
           return;
         }
         processedEventIds.current.add(payload.id);
         lastEventIdRef.current = payload.id;
 
-        // Keep deduplication set reasonable (max 200 items)
-        if (processedEventIds.current.size > 200) {
+        if (processedEventIds.current.size > 300) {
           const firstVal = processedEventIds.current.values().next().value;
           if (firstVal) processedEventIds.current.delete(firstVal);
         }
 
-        // Trigger Audio Chime & In-App Toast
-        const suppressed = shouldSuppressRef.current ? shouldSuppressRef.current(payload) : false;
+        // Toasts temporaires pilotés uniquement par NOTIFICATION_CREATED persistée & autorisée
+        // (zéro doublon, zéro fuite cross-agent, uniquement lorsque requiresToast === true)
+        if (payload.type === 'NOTIFICATION_CREATED' && payload.notification) {
+          const n = payload.notification;
+          const suppressed = shouldSuppressRef.current ? shouldSuppressRef.current(payload) : false;
 
-        if (payload.type === 'PULSE_MESSAGE_CREATED') {
-          if (payload.isClientMessage && !suppressed) {
-            pulseAudio.playMessagePulse();
-            const notifId = `notif-${payload.id}`;
+          if (n.requiresToast && !suppressed && !processedToastNotifIds.current.has(n.id)) {
+            processedToastNotifIds.current.add(n.id);
+            if (processedToastNotifIds.current.size > 200) {
+              const firstToast = processedToastNotifIds.current.values().next().value;
+              if (firstToast) processedToastNotifIds.current.delete(firstToast);
+            }
+
+            if (n.type === 'CONVERSATION_MESSAGE') {
+              pulseAudio.playMessagePulse();
+            } else {
+              pulseAudio.playNewNodeChime();
+            }
+
+            const toastType: PulseNotificationItem['type'] =
+              n.category === 'CONTROL_CENTER' || n.severity === 'CRITICAL'
+                ? 'ALERT'
+                : n.category === 'TICKET'
+                ? 'TICKET'
+                : n.type === 'CONVERSATION_MESSAGE'
+                ? 'NEW_MESSAGE'
+                : 'NEW_CONVERSATION';
+
+            const toastId = `toast-${n.id}`;
             setNotifications((prev) => [
               {
-                id: notifId,
+                id: toastId,
+                notificationId: n.id,
                 eventId: payload.id,
-                type: 'NEW_MESSAGE',
-                conversationId: payload.conversationId || '',
-                customerName: payload.customerName || 'Client',
-                preview: payload.contentPreview || 'Nouveau message reçu',
-                category: payload.category,
-                timestamp: payload.timestamp || new Date().toISOString(),
+                type: toastType,
+                severity: n.severity,
+                conversationId: n.conversationId || '',
+                pulseNodeId: n.pulseNodeId || null,
+                actionUrl: n.actionUrl || null,
+                customerName: n.title,
+                preview: n.body || '',
+                category: n.metadata?.category || undefined,
+                timestamp: n.createdAt || payload.timestamp || new Date().toISOString(),
               },
-              ...prev.slice(0, 3), // Keep max 4 active toast notifications
+              ...prev.slice(0, 3),
             ]);
+
             setTimeout(() => {
-              setNotifications((prev) => prev.filter((n) => n.id !== notifId));
-            }, 15000);
+              setNotifications((prev) => prev.filter((item) => item.id !== toastId));
+            }, 12000);
           }
-        } else if (payload.type === 'PULSE_CONVERSATION_CREATED' && !suppressed) {
-          pulseAudio.playNewNodeChime();
-          const notifId = `notif-${payload.id}`;
-          setNotifications((prev) => [
-            {
-              id: notifId,
-              eventId: payload.id,
-              type: 'NEW_CONVERSATION',
-              conversationId: payload.conversationId || '',
-              customerName: payload.customerName || 'Nouveau client',
-              preview: payload.contentPreview || 'Nouvelle demande client reçue',
-              category: payload.category,
-              timestamp: payload.timestamp || new Date().toISOString(),
-            },
-            ...prev.slice(0, 3),
-          ]);
-          setTimeout(() => {
-            setNotifications((prev) => prev.filter((n) => n.id !== notifId));
-          }, 15000);
         }
 
-        // Notify parent observer
-        if (onEventRef.current) {
-          onEventRef.current(payload);
-        }
+        onEventRef.current?.(payload);
       } catch (err) {
         console.warn('[Pulse:SSE] Erreur traitement événement:', err);
       }
     };
 
-    es.addEventListener('PULSE_MESSAGE_CREATED', (e: MessageEvent) => {
-      handleMessageEvent('PULSE_MESSAGE_CREATED', e.data);
-    });
-
-    es.addEventListener('PULSE_CONVERSATION_CREATED', (e: MessageEvent) => {
-      handleMessageEvent('PULSE_CONVERSATION_CREATED', e.data);
-    });
-
-    es.addEventListener('PULSE_CONVERSATION_UPDATED', (e: MessageEvent) => {
-      handleMessageEvent('PULSE_CONVERSATION_UPDATED', e.data);
-    });
-
-    es.addEventListener('PULSE_CONVERSATION_READ', (e: MessageEvent) => {
-      handleMessageEvent('PULSE_CONVERSATION_READ', e.data);
+    const subscribedEventNames = [
+      'PULSE_MESSAGE_CREATED',
+      'PULSE_CONVERSATION_CREATED',
+      'PULSE_CONVERSATION_UPDATED',
+      'PULSE_CONVERSATION_READ',
+      'CONVERSATION_ASSIGNED',
+      'CONVERSATION_REASSIGNED',
+      'CONVERSATION_SHARED',
+      'CONVERSATION_UNASSIGNED',
+      'HELP_REQUESTED',
+      'CONVERSATION_TYPING',
+      'NOTIFICATION_CREATED',
+      'NOTIFICATION_READ',
+      'NOTIFICATION_READ_ALL',
+      'CONVERSATION_READ_UPDATED',
+      'CONTROL_CENTER_BADGE_UPDATED',
+    ];
+    subscribedEventNames.forEach((evtName) => {
+      es.addEventListener(evtName, (e: MessageEvent) => {
+        handleMessageEvent(evtName, e.data);
+      });
     });
 
     es.onerror = () => {
@@ -200,7 +230,6 @@ export function usePulseStream({
       es.close();
       eventSourceRef.current = null;
 
-      // Exponential backoff reconnect: 2s -> 4s -> 8s (max 15s)
       const delay = Math.min(Math.pow(2, retryCountRef.current) * 2000, 15000);
       retryCountRef.current += 1;
 
@@ -230,4 +259,3 @@ export function usePulseStream({
     dismissConversationNotifications,
   };
 }
-

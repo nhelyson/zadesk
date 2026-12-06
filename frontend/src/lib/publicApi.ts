@@ -111,18 +111,25 @@ export interface PublicChatAttachmentPayload {
   dataBase64: string;
 }
 
+export interface PublicChatReplyTo {
+  id: string;
+  senderName: string;
+  preview: string;
+}
+
 export async function sendPublicChatMessage(
   slug: string,
   data: {
     message: string;
     attachments?: PublicChatAttachmentPayload[];
+    replyTo?: PublicChatReplyTo | null;
     conversationId?: string | null;
     customerName?: string;
     customerPhone?: string;
     customerEmail?: string;
     token?: string | null;
   }
-): Promise<{ success: boolean; conversationId?: string; sessionToken?: string; customerName?: string; message?: any; error?: string }> {
+): Promise<{ success: boolean; status?: number; conversationId?: string; sessionToken?: string; customerName?: string; message?: any; error?: string }> {
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (data.token) {
@@ -134,13 +141,15 @@ export async function sendPublicChatMessage(
       body: JSON.stringify({
         message: data.message,
         attachments: data.attachments,
+        replyTo: data.replyTo || undefined,
         conversationId: data.conversationId,
         customerName: data.customerName,
         customerPhone: data.customerPhone,
         customerEmail: data.customerEmail,
       }),
     });
-    return await res.json();
+    const json = await res.json();
+    return { status: res.status, ...json };
   } catch (err: any) {
     console.error(`Failed to send public chat message to ${slug}:`, err);
     return { success: false, error: err.message };
@@ -154,7 +163,15 @@ export async function fetchPublicChatMessages(
   slug: string,
   conversationId: string,
   token?: string | null
-): Promise<{ success: boolean; messages?: any[]; conversation?: any; error?: string }> {
+): Promise<{
+  success: boolean;
+  status?: number;
+  messages?: any[];
+  conversation?: any;
+  typing?: { isEnterpriseTyping: boolean; typingAgentName: string | null };
+  error?: string;
+  message?: string;
+}> {
   try {
     const headers: Record<string, string> = {};
     if (token) {
@@ -167,11 +184,41 @@ export async function fetchPublicChatMessages(
         headers,
       }
     );
-    return await res.json();
+    const json = await res.json();
+    return { status: res.status, ...json };
   } catch (err: any) {
     console.error(`Failed to fetch public chat messages for ${slug}:`, err);
     return { success: false, error: err.message };
   }
+}
+
+export async function postPublicChatTyping(
+  slug: string,
+  conversationId: string,
+  isTyping: boolean,
+  token?: string | null
+): Promise<void> {
+  try {
+    if (!token) return;
+    await fetch(
+      `${API_BASE}/companies/${encodeURIComponent(slug)}/chat/${encodeURIComponent(conversationId)}/typing`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-conversation-token": token,
+        },
+        body: JSON.stringify({ isTyping }),
+        keepalive: !isTyping,
+      }
+    );
+  } catch {
+    // Signal éphémère non critique
+  }
+}
+
+export function getPublicChatStreamUrl(slug: string, conversationId: string, token: string): string {
+  return `${API_BASE}/companies/${encodeURIComponent(slug)}/chat/${encodeURIComponent(conversationId)}/stream?token=${encodeURIComponent(token)}`;
 }
 
 export async function fetchPublicPushVapidKey(): Promise<string | null> {

@@ -9,7 +9,6 @@ import { loginApi, UserProfile, AuthResponse } from "@/lib/auth";
 import { GoogleAuthButton } from "@/components/auth/GoogleAuthButton";
 import { OtpVerificationForm } from "@/components/auth/OtpVerificationForm";
 import { AuthFeedback } from "@/components/auth/AuthFeedback";
-import { TurnstileWidget, TurnstileWidgetRef } from "@/components/auth/TurnstileWidget";
 import gsap from "gsap";
 
 export default function LoginPage() {
@@ -25,17 +24,14 @@ export default function LoginPage() {
   // Mobile animation refs
   const mobileHeaderRef = useRef<HTMLDivElement>(null);
   const mobileCardRef = useRef<HTMLDivElement>(null);
-
-  const turnstileRefMobile = useRef<TurnstileWidgetRef>(null);
-  const turnstileRefDesktop = useRef<TurnstileWidgetRef>(null);
+  const formLoadedAtRef = useRef<number>(Date.now());
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [websiteHoneypot, setWebsiteHoneypot] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
-  
-  const [requiresCaptcha, setRequiresCaptcha] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -186,21 +182,17 @@ export default function LoginPage() {
       return;
     }
 
-    if (requiresCaptcha && !turnstileToken) {
-      setError("Veuillez valider le test de sécurité Cloudflare Turnstile pour continuer.");
-      return;
-    }
-
     setIsLoading(true);
 
     try {
       const res = await loginApi({
         email: email.trim(),
         password,
-        turnstileToken: turnstileToken || undefined,
+        website: websiteHoneypot,
+        formLoadedAt: formLoadedAtRef.current,
       });
 
-      // If OTP verification is required (2FA)
+      // Fallback if server explicitly sends an OTP challenge
       if (res.requiresOtp && res.tempToken) {
         setOtpChallenge({
           tempToken: res.tempToken,
@@ -220,18 +212,10 @@ export default function LoginPage() {
         }, 450);
       }
     } catch (err: any) {
-      if (err.requiresCaptcha) {
-        setRequiresCaptcha(true);
-      }
       setError(
         err.message ||
           "Identifiants incorrects. Veuillez vérifier votre adresse email et votre mot de passe."
       );
-      if (requiresCaptcha) {
-        setTurnstileToken(null);
-        turnstileRefMobile.current?.reset();
-        turnstileRefDesktop.current?.reset();
-      }
     } finally {
       setIsLoading(false);
     }
@@ -395,27 +379,26 @@ export default function LoginPage() {
                   </Link>
                 </div>
 
-                {/* Turnstile Captcha if required */}
-                {requiresCaptcha && (
-                  <div className="pt-1 pb-1">
-                    <TurnstileWidget
-                      ref={turnstileRefMobile}
-                      onSuccess={(token) => {
-                        setError(null);
-                        setTurnstileToken(token);
-                      }}
-                      onError={(err) => {
-                        setTurnstileToken(null);
-                        setError(err || "Échec de validation de sécurité Cloudflare Turnstile.");
-                      }}
-                      onExpire={() => {
-                        setTurnstileToken(null);
-                      }}
-                    />
-                  </div>
-                )}
+                {/* Honeypot anti-bot invisible */}
+                <input
+                  type="text"
+                  name="website"
+                  value={websiteHoneypot}
+                  onChange={(e) => setWebsiteHoneypot(e.target.value)}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                  style={{
+                    position: "absolute",
+                    left: "-9999px",
+                    width: "1px",
+                    height: "1px",
+                    opacity: 0,
+                    pointerEvents: "none",
+                  }}
+                />
 
-                {/* Bouton principal tactile Zadesk Bleu Nuit */}
+                {/* Bouton principal tactile Zalisk Bleu Nuit */}
                 <button
                   type="submit"
                   disabled={isLoading}
@@ -462,7 +445,7 @@ export default function LoginPage() {
                   </Link>
                 </p>
                 <p className="text-[10px] text-slate-400">
-                  En continuant, vous reconnaissez les Conditions de Zadesk.
+                  En continuant, vous reconnaissez les Conditions de Zalisk.
                 </p>
               </div>
 
@@ -536,7 +519,7 @@ export default function LoginPage() {
 
                 <div className="pt-2 border-t border-slate-200/80">
                   <p className="font-mono text-xs text-slate-500 leading-relaxed">
-                    Espace d&apos;équipe Zadesk • Connexion protégée pour vos collaborateurs
+                    Espace d&apos;équipe Zalisk • Connexion protégée pour vos collaborateurs
                   </p>
                 </div>
               </div>
@@ -699,25 +682,24 @@ export default function LoginPage() {
                         </label>
                       </div>
 
-                      {/* Cloudflare Turnstile if required */}
-                      {requiresCaptcha && (
-                        <div className="pt-1 pb-1">
-                          <TurnstileWidget
-                            ref={turnstileRefDesktop}
-                            onSuccess={(token) => {
-                              setError(null);
-                              setTurnstileToken(token);
-                            }}
-                            onError={(err) => {
-                              setTurnstileToken(null);
-                              setError(err || "Échec de validation de sécurité Cloudflare Turnstile.");
-                            }}
-                            onExpire={() => {
-                              setTurnstileToken(null);
-                            }}
-                          />
-                        </div>
-                      )}
+                      {/* Honeypot anti-bot invisible */}
+                      <input
+                        type="text"
+                        name="website"
+                        value={websiteHoneypot}
+                        onChange={(e) => setWebsiteHoneypot(e.target.value)}
+                        tabIndex={-1}
+                        autoComplete="off"
+                        aria-hidden="true"
+                        style={{
+                          position: "absolute",
+                          left: "-9999px",
+                          width: "1px",
+                          height: "1px",
+                          opacity: 0,
+                          pointerEvents: "none",
+                        }}
+                      />
 
                       {/* Bouton d'action principal Bleu Nuit dominant */}
                       <button
@@ -747,10 +729,10 @@ export default function LoginPage() {
           </div>
         </main>
 
-        {/* Footer sobre Zadesk */}
+        {/* Footer sobre Zalisk */}
         <footer className="w-full max-w-7xl mx-auto px-8 xl:px-12 py-5 text-xs text-slate-400 flex items-center justify-between border-t border-slate-200/60">
           <div className="flex items-center gap-2">
-            <span>© {new Date().getFullYear()} Zadesk</span>
+            <span>© {new Date().getFullYear()} Zalisk</span>
             <span>•</span>
             <Link href="#" className="hover:text-slate-700 transition-colors underline-offset-2 hover:underline">
               Conditions d&apos;utilisation
@@ -761,7 +743,7 @@ export default function LoginPage() {
             </Link>
           </div>
           <div className="text-[11px] text-slate-400 font-mono">
-            Zadesk · Plateforme Relation Client
+            Zalisk · Plateforme Relation Client
           </div>
         </footer>
 

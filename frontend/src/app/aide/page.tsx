@@ -15,23 +15,23 @@ import {
 import { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Centre d'aide & FAQ — Zadesk",
+  title: "Centre d'aide & FAQ — Zalisk",
   description: "Foire aux questions et aide pour les utilisateurs particuliers recherchant le SAV d'une entreprise au Congo.",
 };
 
 export default function HelpPage() {
   const faqs = [
     {
-      q: "Est-ce que l'utilisation de Zadesk est payante pour les particuliers ?",
-      a: "Non, absolument pas. Zadesk est un service 100% gratuit pour tous les particuliers. Aucune carte bancaire, aucun paiement et aucune inscription ne vous sera jamais demandé pour accéder aux coordonnées et canaux SAV.",
+      q: "Est-ce que l'utilisation de Zalisk est payante pour les particuliers ?",
+      a: "Non, absolument pas. Zalisk est un service 100% gratuit pour tous les particuliers. Aucune carte bancaire, aucun paiement et aucune inscription ne vous sera jamais demandé pour accéder aux coordonnées et canaux SAV.",
     },
     {
       q: "Dois-je créer un compte pour contacter le SAV d'une entreprise ?",
-      a: "Non. Le grand public n'a pas besoin de compte. Vous arrivez sur Zadesk, vous recherchez votre entreprise et vous cliquez directement sur le canal de contact de votre choix (WhatsApp, appel ou email).",
+      a: "Non. Le grand public n'a pas besoin de compte. Vous arrivez sur Zalisk, vous recherchez votre entreprise et vous cliquez directement sur le canal de contact de votre choix (WhatsApp, appel ou email).",
     },
     {
-      q: "Est-ce que je discute avec Zadesk ou avec l'entreprise ?",
-      a: "Vous discutez directement avec l'entreprise. Zadesk est un répertoire officiel intelligent. Dès que vous cliquez sur WhatsApp, votre application WhatsApp s'ouvre directement avec le service client officiel de l'entreprise sélectionnée.",
+      q: "Est-ce que je discute avec Zalisk ou avec l'entreprise ?",
+      a: "Vous discutez directement avec l'entreprise. Zalisk est un répertoire officiel intelligent. Dès que vous cliquez sur WhatsApp, votre application WhatsApp s'ouvre directement avec le service client officiel de l'entreprise sélectionnée.",
     },
     {
       q: "Comment garantissez-vous l'authenticité des numéros et canaux SAV ?",
@@ -39,11 +39,11 @@ export default function HelpPage() {
     },
     {
       q: "Mes données personnelles sont-elles collectées lors de mes recherches ?",
-      a: "Non. Vos recherches sur l'espace grand public sont anonymes. Zadesk ne stocke pas vos numéros personnels et ne transmet aucune donnée publicitaire à des tiers.",
+      a: "Non. Vos recherches sur l'espace grand public sont anonymes. Zalisk ne stocke pas vos numéros personnels et ne transmet aucune donnée publicitaire à des tiers.",
     },
     {
       q: "Je suis une entreprise, comment puis-je référencer ou gérer mon SAV ?",
-      a: "Si vous représentez une entreprise et souhaitez configurer votre fiche publique, activer l'assistance intelligente Zadesk ou intégrer vos agents sur WhatsApp, rendez-vous dans l'Espace Entreprise en cliquant sur le bouton en haut à droite.",
+      a: "Si vous représentez une entreprise et souhaitez configurer votre fiche publique, activer l'assistance intelligente Zalisk ou intégrer vos agents sur WhatsApp, rendez-vous dans l'Espace Entreprise en cliquant sur le bouton en haut à droite.",
     },
   ];
 
@@ -63,7 +63,7 @@ export default function HelpPage() {
             Centre d&apos;aide & Questions Fréquentes
           </h1>
           <p className="text-sm sm:text-base text-slate-600 mt-2 leading-relaxed">
-            Trouvez des réponses claires sur le fonctionnement du portail Zadesk et la mise en relation avec les services après-vente.
+            Trouvez des réponses claires sur le fonctionnement du portail Zalisk et la mise en relation avec les services après-vente.
           </p>
         </div>
 

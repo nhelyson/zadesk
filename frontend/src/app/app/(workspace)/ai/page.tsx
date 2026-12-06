@@ -19,7 +19,7 @@ export default function AiConfigPage() {
   const { currentWorkspace } = useWorkspace();
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-slate-500">
           Organisation : <strong className="text-[#0D1B3D]">{currentWorkspace?.name}</strong>
@@ -30,8 +30,8 @@ export default function AiConfigPage() {
         </span>
       </div>
 
-      {/* Carte d'information sobre Midnight Navy */}
-      <div className="p-6 sm:p-7 rounded-xl bg-[#0D1B3D] text-white border border-[#152C61] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] space-y-4">
+      {/* Carte d'information Midnight Navy avec profondeur spatiale */}
+      <div className="relative overflow-hidden p-6 sm:p-7 rounded-2xl zalisk-navy-surface text-white space-y-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center border border-white/15 shrink-0">
             <Bot className="w-5 h-5" />
@@ -68,30 +68,25 @@ export default function AiConfigPage() {
 
       {/* Spécifications architecturales */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="p-5 rounded-xl bg-white border border-[#E5E4DF] space-y-2.5">
-          <Sliders className="w-4 h-4 text-slate-400" />
+        <div className="p-5 rounded-2xl zalisk-surface zalisk-surface-interactive space-y-2.5">
+          <Sliders className="w-4 h-4 text-[#0D1B3D]/60" />
           <h3 className="text-sm font-bold text-[#0D1B3D]">Seuil de confiance</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
             Calibrage du score minimal requis avant toute suggestion ou transmission au conseiller.
           </p>
         </div>
 
-        <div className="p-5 rounded-xl bg-white border border-[#E5E4DF] space-y-2.5">
-          <ShieldAlert className="w-4 h-4 text-slate-400" />
+        <div className="p-5 rounded-2xl zalisk-surface zalisk-surface-interactive space-y-2.5">
+          <ShieldAlert className="w-4 h-4 text-[#0D1B3D]/60" />
           <h3 className="text-sm font-bold text-[#0D1B3D]">Escalade automatique</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
             Détection des litiges financiers et transfert immédiat au responsable SAV en poste.
           </p>
         </div>
 
-        <div className="p-6 rounded-3xl bg-white border border-slate-200/90 shadow-sm space-y-3">
-          <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-            <CheckCircle2 className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Tonalité & Style de Marque</h3>
-            <span className="text-[10px] font-semibold text-emerald-700 uppercase tracking-wider">Voix officielle</span>
-          </div>
+        <div className="p-5 rounded-2xl zalisk-surface zalisk-surface-interactive space-y-2.5">
+          <CheckCircle2 className="w-4 h-4 text-[#0D1B3D]/60" />
+          <h3 className="text-sm font-bold text-[#0D1B3D]">Tonalité et style de marque</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
             Adaptation du registre d&apos;expression (chaleureux, concis, technique ou protocolaire) en cohérence avec vos valeurs de marque.
           </p>

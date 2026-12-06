@@ -614,8 +614,8 @@ function BillingContent() {
         </div>
       )}
 
-      {/* GOOGLE-STYLE LIVE QUOTA COCKPIT */}
-      <div className="gsap-billing-fade bg-white rounded-[26px] border border-[#E5E4DF] shadow-[0_12px_34px_rgba(13,27,61,0.04)] overflow-hidden">
+      {/* LIVE QUOTA COCKPIT */}
+      <div className="gsap-billing-fade bg-white rounded-xl border border-[#E5E4DF] overflow-hidden">
         <div className="grid grid-cols-1 lg:grid-cols-12">
           {/* Left: SVG Ring Gauge + Active Plan Summary */}
           <div className="lg:col-span-4 p-6 sm:p-7 bg-[#FAFAF8] border-b lg:border-b-0 lg:border-r border-[#E5E4DF] flex flex-col justify-between gap-6">
@@ -1170,51 +1170,53 @@ function BillingContent() {
         </div>
 
         {historyReceipts.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-[#E5E4DF] p-8 text-center text-slate-500 text-xs">
-            <Receipt className="w-7 h-7 mx-auto text-slate-400 mb-2" />
+          <div className="bg-white rounded-xl border border-[#E5E4DF] p-8 text-center text-slate-500 text-xs">
+            <Receipt className="w-6 h-6 mx-auto text-slate-400 mb-2" />
             Aucun reçu de paiement enregistré pour le moment.
           </div>
         ) : (
-          <div className="bg-white rounded-2xl border border-[#E5E4DF] overflow-hidden">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-[#FAFAF8] border-b border-[#E5E4DF] text-slate-500 font-medium">
-                  <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Référence SasPay</th>
-                  <th className="py-3 px-4">Montant</th>
-                  <th className="py-3 px-4">Moyen</th>
-                  <th className="py-3 px-4">Statut</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E4DF] text-slate-700">
-                {historyReceipts.map((rcpt) => (
-                  <tr key={rcpt.id} className="hover:bg-[#FAFAF8]">
-                    <td className="py-3 px-4 font-medium text-[#0D1B3D]">
-                      {new Date(rcpt.paidAt).toLocaleDateString('fr-FR', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
-                      {rcpt.providerTransactionId}
-                    </td>
-                    <td className="py-3 px-4 font-semibold text-[#0D1B3D] tabular-nums">
-                      {rcpt.amountXaf ? `${rcpt.amountXaf.toLocaleString('fr-FR')} FCFA` : '—'}
-                    </td>
-                    <td className="py-3 px-4">{rcpt.paymentMethod || 'Mobile Money'}</td>
-                    <td className="py-3 px-4">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#F4F3EF] text-[#0D1B3D] border border-[#E5E4DF]">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                        Validé
-                      </span>
-                    </td>
+          <div className="bg-white rounded-xl border border-[#E5E4DF] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[600px] text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#FAFAF8] border-b border-[#E5E4DF] text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold">
+                    <th className="py-2.5 px-4">Date</th>
+                    <th className="py-2.5 px-4">Référence SasPay</th>
+                    <th className="py-2.5 px-4">Montant</th>
+                    <th className="py-2.5 px-4">Moyen</th>
+                    <th className="py-2.5 px-4">Statut</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-[#E5E4DF] text-slate-700">
+                  {historyReceipts.map((rcpt) => (
+                    <tr key={rcpt.id} className="hover:bg-[#FAFAF8]">
+                      <td className="py-3 px-4 font-medium text-[#0D1B3D] whitespace-nowrap">
+                        {new Date(rcpt.paidAt).toLocaleDateString('fr-FR', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                        {rcpt.providerTransactionId}
+                      </td>
+                      <td className="py-3 px-4 font-semibold text-[#0D1B3D] tabular-nums whitespace-nowrap">
+                        {rcpt.amountXaf ? `${rcpt.amountXaf.toLocaleString('fr-FR')} FCFA` : '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">{rcpt.paymentMethod || 'Mobile Money'}</td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#F4F3EF] text-[#0D1B3D] border border-[#E5E4DF]">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                          Validé
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

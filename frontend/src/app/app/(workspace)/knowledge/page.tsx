@@ -19,7 +19,7 @@ export default function KnowledgePage() {
   const { currentWorkspace } = useWorkspace();
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs text-slate-500">
           Organisation : <strong className="text-[#0D1B3D]">{currentWorkspace?.name}</strong>
@@ -30,8 +30,8 @@ export default function KnowledgePage() {
         </span>
       </div>
 
-      {/* Carte d'information sobre Midnight Navy */}
-      <div className="p-6 sm:p-7 rounded-xl bg-[#0D1B3D] text-white border border-[#152C61] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] space-y-4">
+      {/* Carte d'information Midnight Navy avec profondeur spatiale */}
+      <div className="relative overflow-hidden p-6 sm:p-7 rounded-2xl zalisk-navy-surface text-white space-y-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center border border-white/15 shrink-0">
             <Database className="w-5 h-5" />
@@ -67,32 +67,27 @@ export default function KnowledgePage() {
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="p-5 rounded-xl bg-white border border-[#E5E4DF] space-y-2.5">
-          <FileText className="w-4 h-4 text-slate-400" />
+        <div className="p-5 rounded-2xl zalisk-surface zalisk-surface-interactive space-y-2.5">
+          <FileText className="w-4 h-4 text-[#0D1B3D]/60" />
           <h3 className="text-sm font-bold text-[#0D1B3D]">Ingestion multi-formats</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
             Importation de vos PDF de garantie, notices techniques, fiches produits et FAQ textuelles.
           </p>
         </div>
 
-        <div className="p-5 rounded-xl bg-white border border-[#E5E4DF] space-y-2.5">
-          <Search className="w-4 h-4 text-slate-400" />
+        <div className="p-5 rounded-2xl zalisk-surface zalisk-surface-interactive space-y-2.5">
+          <Search className="w-4 h-4 text-[#0D1B3D]/60" />
           <h3 className="text-sm font-bold text-[#0D1B3D]">Recherche hybride</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
             Recherche sémantique et par mots-clés exacts pour retrouver la clause applicable en un instant.
           </p>
         </div>
 
-        <div className="p-6 rounded-3xl bg-white border border-slate-200/90 shadow-sm space-y-3">
-          <div className="w-10 h-10 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center">
-            <Database className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">Assistance Conseiller</h3>
-            <span className="text-[10px] font-semibold text-sky-700 uppercase tracking-wider">Gain de temps opérationnel</span>
-          </div>
+        <div className="p-5 rounded-2xl zalisk-surface zalisk-surface-interactive space-y-2.5">
+          <Sparkles className="w-4 h-4 text-[#0D1B3D]/60" />
+          <h3 className="text-sm font-bold text-[#0D1B3D]">Assistance conseiller</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Suggestion automatique du paragraphe de réponse aux agents dans le fil de discussion en direct, validable d&apos;un clic avant transmission au client.
+            Suggestion contextuelle d&apos;extraits sourcés dans le fil de discussion, validable en un clic avant envoi au client.
           </p>
         </div>
       </div>

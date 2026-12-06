@@ -1,6 +1,7 @@
 import Redis from "ioredis";
+import { EventEmitter } from "events";
 import { logger } from "../utils/logger.js";
-import { ROLES } from "../security/permissions.js";
+import { ROLES, PERMISSIONS, hasWorkspacePermission } from "../security/permissions.js";
 import { prisma } from "../lib/prisma.js";
 
 const REDIS_URL = process.env.REDIS_URL || "redis://redis:6379";
@@ -10,11 +11,43 @@ export const PULSE_EVENT_TYPES = {
   CONVERSATION_CREATED: "PULSE_CONVERSATION_CREATED",
   CONVERSATION_UPDATED: "PULSE_CONVERSATION_UPDATED",
   CONVERSATION_READ: "PULSE_CONVERSATION_READ",
+  CONVERSATION_ASSIGNED: "CONVERSATION_ASSIGNED",
+  CONVERSATION_REASSIGNED: "CONVERSATION_REASSIGNED",
+  CONVERSATION_SHARED: "CONVERSATION_SHARED",
+  CONVERSATION_UNASSIGNED: "CONVERSATION_UNASSIGNED",
+  HELP_REQUESTED: "HELP_REQUESTED",
+  CONVERSATION_TYPING: "CONVERSATION_TYPING",
+  NOTIFICATION_CREATED: "NOTIFICATION_CREATED",
+  NOTIFICATION_READ: "NOTIFICATION_READ",
+  NOTIFICATION_READ_ALL: "NOTIFICATION_READ_ALL",
+  CONVERSATION_READ_UPDATED: "CONVERSATION_READ_UPDATED",
+  CONTROL_CENTER_BADGE_UPDATED: "CONTROL_CENTER_BADGE_UPDATED",
 };
 
 // Singleton Redis clients for pub/sub
 let publisherClient = null;
 let subscriberClient = null;
+let publicSubscriberClient = null;
+const localPublicChatEmitter = new EventEmitter();
+localPublicChatEmitter.setMaxListeners(0);
+const publicChatChannelSubscribers = new Map();
+
+function getPublicSubscriber() {
+  if (!publicSubscriberClient) {
+    publicSubscriberClient = new Redis(REDIS_URL, {
+      connectionName: "zadesk:public-chat-subscriber",
+      lazyConnect: false,
+      maxRetriesPerRequest: null,
+    });
+    publicSubscriberClient.on("error", (err) => {
+      logger.warn(`[Pulse:Redis:PublicSubscriber] Erreur: ${err.message}`);
+    });
+    publicSubscriberClient.on("message", (channel, message) => {
+      localPublicChatEmitter.emit(channel, message);
+    });
+  }
+  return publicSubscriberClient;
+}
 
 function getPublisher() {
   if (!publisherClient) {
@@ -60,7 +93,7 @@ function appendToRingBuffer(workspaceId, event) {
   }
 }
 
-function getReplayEvents(workspaceId, lastEventId) {
+export function getReplayEvents(workspaceId, lastEventId) {
   if (!lastEventId || !workspaceEventBuffers.has(workspaceId)) return [];
   const buffer = workspaceEventBuffers.get(workspaceId);
   const lastIndex = buffer.findIndex((e) => e.id === lastEventId);
@@ -102,6 +135,134 @@ export async function publishPulseEvent(workspaceId, eventData) {
   }
 
   return payload;
+}
+
+/**
+ * Diffusion temps réel d'un signal éphémère de saisie (jamais stocké dans le buffer de replay ni en DB).
+ */
+export async function publishPulseTypingEvent(
+  workspaceId,
+  { conversationId, actorType, actorId = null, actorName = null, isTyping = false, assignedAgentId = null }
+) {
+  if (!workspaceId || !conversationId) return null;
+  const payload = {
+    id: `typing-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    type: PULSE_EVENT_TYPES.CONVERSATION_TYPING,
+    workspaceId,
+    conversationId,
+    actorType,
+    actorId,
+    actorName,
+    isTyping: Boolean(isTyping),
+    assignedAgentId: assignedAgentId || null,
+    timestamp: new Date().toISOString(),
+  };
+
+  try {
+    const pub = getPublisher();
+    const channel = `zadesk:pulse:${workspaceId}`;
+    await pub.publish(channel, JSON.stringify(payload));
+  } catch (err) {
+    logger.warn(`[Pulse:Typing] Échec publication Redis: ${err.message}`);
+  }
+
+  return payload;
+}
+
+/**
+ * Diffuse un événement temps réel (message agent ou saisie) au flux public SSE d'une conversation client.
+ */
+export async function publishPublicChatEvent(conversationId, eventData) {
+  if (!conversationId || !eventData?.type) return null;
+  const payload = {
+    id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    conversationId,
+    timestamp: new Date().toISOString(),
+    ...eventData,
+  };
+  const channel = `zadesk:public-chat:${conversationId}`;
+  const serialized = JSON.stringify(payload);
+
+  try {
+    const pub = getPublisher();
+    if (pub.status === "ready" || pub.status === "connecting" || pub.status === "connect") {
+      await pub.publish(channel, serialized);
+      return payload;
+    }
+  } catch {}
+
+  localPublicChatEmitter.emit(channel, serialized);
+  return payload;
+}
+
+/**
+ * Handler SSE public temps réel pour la page conversationnelle client (/api/public/companies/:slug/chat/:conversationId/stream).
+ */
+export async function streamPublicChatEvents(req, res, { conversationId, initialTyping = null }) {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+
+  res.write(`: connected at ${new Date().toISOString()}\n\n`);
+  res.write(
+    `event: connected\ndata: ${JSON.stringify({
+      connected: true,
+      conversationId,
+      typing: initialTyping || { isEnterpriseTyping: false, typingAgentName: null },
+      serverTime: new Date().toISOString(),
+    })}\n\n`
+  );
+
+  const channel = `zadesk:public-chat:${conversationId}`;
+  let isClosed = false;
+
+  const forwardRaw = (rawMessage) => {
+    if (isClosed || res.writableEnded) return;
+    try {
+      const parsed = JSON.parse(rawMessage);
+      if (!parsed || parsed.conversationId !== conversationId) return;
+      res.write(`id: ${parsed.id}\nevent: ${parsed.type}\ndata: ${JSON.stringify(parsed)}\n\n`);
+    } catch {}
+  };
+
+  let set = publicChatChannelSubscribers.get(channel);
+  const isFirst = !set || set.size === 0;
+  if (!set) {
+    set = new Set();
+    publicChatChannelSubscribers.set(channel, set);
+  }
+  set.add(forwardRaw);
+  localPublicChatEmitter.on(channel, forwardRaw);
+
+  const sub = getPublicSubscriber();
+  if (isFirst && (sub.status === "ready" || sub.status === "connecting" || sub.status === "connect")) {
+    sub.subscribe(channel).catch(() => {});
+  }
+
+  const heartbeatTimer = setInterval(() => {
+    if (!isClosed && !res.writableEnded) {
+      res.write(`: ping\n\n`);
+    }
+  }, 15000);
+
+  req.on("close", () => {
+    isClosed = true;
+    clearInterval(heartbeatTimer);
+    localPublicChatEmitter.removeListener(channel, forwardRaw);
+    const chanSet = publicChatChannelSubscribers.get(channel);
+    if (chanSet) {
+      chanSet.delete(forwardRaw);
+      if (chanSet.size === 0) {
+        publicChatChannelSubscribers.delete(channel);
+        if (publicSubscriberClient && publicSubscriberClient.status === "ready") {
+          publicSubscriberClient.unsubscribe(channel).catch(() => {});
+        }
+      }
+    }
+  });
 }
 
 /**
@@ -190,22 +351,6 @@ export async function streamPulseEvents(req, res) {
     serverTime: new Date().toISOString(),
   })}\n\n`);
 
-  // Pre-fetch shared conversation IDs for this agent to enforce RBAC in event distribution
-  let sharedConvIds = new Set();
-  const updateSharedConvs = async () => {
-    try {
-      if (userRole === ROLES.AGENT) {
-        const shares = await prisma.conversationShare.findMany({
-          where: { conversation: { workspaceId }, agentId: userId },
-          select: { conversationId: true },
-        });
-        sharedConvIds = new Set(shares.map((s) => s.conversationId));
-      }
-    } catch (_) {}
-  };
-
-  await updateSharedConvs();
-
   // Replay missed events if client reconnected with Last-Event-ID
   if (lastEventId) {
     const missed = getReplayEvents(workspaceId, lastEventId);
@@ -247,14 +392,10 @@ export async function streamPulseEvents(req, res) {
     }
   }, 15000);
 
-  // Periodically refresh shared conversation IDs (every 30s)
-  const refreshSharesTimer = setInterval(updateSharedConvs, 30000);
-
   // Clean cleanup on disconnect
   req.on("close", () => {
     isClosed = true;
     clearInterval(heartbeatTimer);
-    clearInterval(refreshSharesTimer);
     sub.removeListener("message", onMessage);
     // Unsubscribe from channel if no other local listeners exist
     if (sub.listenerCount("message") === 0) {
@@ -265,25 +406,66 @@ export async function streamPulseEvents(req, res) {
 }
 
 /**
- * Live PostgreSQL authorization check for AGENT SSE delivery.
- * Immediately reflects share revocations, additions, and reassignments without stale cache lag.
+ * Live PostgreSQL authorization check for SSE delivery.
+ * Enforces active membership, strict RBAC, non-expired ConversationShare grants,
+ * and ensures AGENTs never receive unassigned or unauthorized conversation events.
  */
-async function isAgentAuthorizedForPulseEvent(workspaceId, userId, userRole, event) {
-  if ([ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(userRole)) {
-    return true;
-  }
+export async function isAgentAuthorizedForPulseEvent(workspaceId, userId, userRole, event) {
+  if (!event || !userId) return false;
 
-  if (!event || !event.conversationId || !userId) {
+  // Vérifier que l'adhésion est toujours ACTIVE (bloque immédiatement un membre suspendu)
+  const membership = await prisma.membership.findUnique({
+    where: { userId_workspaceId: { userId, workspaceId } },
+    select: { status: true, role: true, delegatedPermissions: true },
+  });
+  if (!membership || membership.status !== "ACTIVE") {
     return false;
   }
 
+  // Isolation stricte par utilisateur : les événements privés (notifications, état de lecture)
+  // ne sont JAMAIS livrés à un autre utilisateur, même OWNER.
+  if (event.targetUserId) {
+    if (event.targetUserId !== userId) {
+      return false;
+    }
+    if (
+      event.requiresControlCenterPerm &&
+      !hasWorkspacePermission(membership, PERMISSIONS.VIEW_TEAM_ACTIVITY)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Événements globaux réservés au Centre de contrôle (pastille temps réel)
+  if (event.requiresControlCenterPerm) {
+    return hasWorkspacePermission(membership, PERMISSIONS.VIEW_TEAM_ACTIVITY);
+  }
+
+  const effectiveRole = membership.role || userRole;
+  if ([ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(effectiveRole)) {
+    return true;
+  }
+
+  if (!event.conversationId) {
+    return false;
+  }
+
+  const now = new Date();
   const authorizedConv = await prisma.conversation.findFirst({
     where: {
       id: event.conversationId,
       workspaceId,
       OR: [
         { assignedAgentId: userId },
-        { shares: { some: { agentId: userId } } },
+        {
+          shares: {
+            some: {
+              agentId: userId,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+          },
+        },
       ],
     },
     select: { id: true },

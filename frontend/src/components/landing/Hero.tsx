@@ -277,7 +277,7 @@ export const Hero = () => {
             {/* Grand Titre Éditorial — Sans ponctuation & Font-size Décompressé */}
             <h1 
               ref={titleRef}
-              className="text-3xl sm:text-4xl md:text-5xl lg:text-[3.35rem] xl:text-[3.65rem] font-extrabold text-slate-950 tracking-[-0.03em] leading-[1.12]"
+              className="text-3xl sm:text-4xl md:text-5xl lg:text-[3.35rem] xl:text-[3.65rem] font-extrabold text-[#0D1B3D] tracking-[-0.03em] leading-[1.12]"
             >
               Le service client de votre entreprise
               <span className="block text-emerald-800 font-extrabold mt-1 sm:mt-1.5">
@@ -306,7 +306,7 @@ export const Hero = () => {
                   WebkitUserSelect: "none",
                   WebkitTouchCallout: "none",
                 }}
-                className="group relative w-full sm:w-auto h-[48px] px-7 rounded-xl bg-slate-950 hover:bg-slate-900 active:scale-[0.98] transition-all duration-150 ease-out shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_4px_14px_rgba(15,23,42,0.12)] inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
+                className="group relative w-full sm:w-auto h-[48px] px-7 rounded-xl bg-[#0D1B3D] hover:bg-[#15295B] active:scale-[0.98] transition-all duration-150 ease-out shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_4px_14px_rgba(13,27,61,0.16)] inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer touch-manipulation"
               >
                 <span className="text-[14px] sm:text-[15px] font-semibold text-white tracking-[-0.01em]">
                   Créer mon espace

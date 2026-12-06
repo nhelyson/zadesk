@@ -1,10 +1,16 @@
 import { prisma } from "../lib/prisma.js";
-import { autoAssignTicket } from "./assignmentEngine.js";
-import { ROLES, PERMISSIONS, hasPermission } from "../security/permissions.js";
+import {
+  autoAssignTicket,
+  assignConversation,
+  rebalanceUnassignedConversations,
+  runWithWorkspaceAssignmentLock,
+} from "./assignmentEngine.js";
+import { ROLES, PERMISSIONS, hasPermission, getDefaultAutoAssignmentForRole } from "../security/permissions.js";
 import { dispatchTicketNotificationJob, TICKET_JOB_TYPES } from "../jobs/ticketJobs.js";
 import {
   dispatchCustomerReplyAlertJob,
   dispatchAgentMessageAlertJob,
+  dispatchConversationCollaborationAlertJob,
 } from "../jobs/notificationJobs.js";
 import { dispatchMetricsRefreshJob } from "../jobs/metricsJobs.js";
 import { createOutboxEvent, dispatchOutboxEvents } from "../outbox/outboxDispatcher.js";
@@ -13,51 +19,87 @@ import { logger } from "../utils/logger.js";
 import {
   publishPulseMessageEvent,
   publishPulseConversationEvent,
+  publishPulseTypingEvent,
+  publishPublicChatEvent,
   PULSE_EVENT_TYPES,
 } from "./pulseEventService.js";
 import { invalidateWorkspaceDataCache } from "./workspaceService.js";
 import { cacheService } from "../cache/cacheService.js";
-import { parseMessageWithAttachments } from "../utils/chatAttachments.js";
+import {
+  savePublicChatAttachments,
+  encodeMessageWithAttachments,
+  parseMessageWithAttachments,
+} from "../utils/chatAttachments.js";
+import { setAgentTyping, getCustomerTypingState } from "./typingService.js";
 import { getUserPresence, normalizeAvailability } from "./presenceService.js";
+import {
+  notifyConversationEvent,
+  notifyTicketEvent,
+  NOTIFICATION_TYPES,
+  computeConversationUnreadMapForUser,
+  markConversationReadForUser,
+} from "./notificationService.js";
+import {
+  recordWorkspaceActivitySafe,
+  triggerAuditRelayAsync,
+  AUDIT_ACTIONS,
+} from "./activityAuditService.js";
 
 /**
  * Ensure an agent profile exists for a user in a workspace
  */
 export async function getOrCreateAgentProfile(workspaceId, userId) {
-  let profile = await prisma.agentProfile.findUnique({
-    where: {
-      workspaceId_userId: {
-        workspaceId,
-        userId,
-      },
-    },
-    include: {
-      user: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-          avatarUrl: true,
+  const [existingProfile, presenceInfo, membership] = await Promise.all([
+    prisma.agentProfile.findUnique({
+      where: {
+        workspaceId_userId: {
+          workspaceId,
+          userId,
         },
       },
-      skills: {
-        include: {
-          skill: true,
+      include: {
+        user: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            avatarUrl: true,
+          },
+        },
+        skills: {
+          include: {
+            skill: true,
+          },
         },
       },
-    },
-  });
+    }),
+    getUserPresence({ workspaceId, userId }),
+    prisma.membership.findUnique({
+      where: { userId_workspaceId: { userId, workspaceId } },
+      select: { status: true, role: true },
+    }),
+  ]);
+
+  let profile = existingProfile;
 
   if (!profile) {
+    const role = membership?.role || ROLES.AGENT;
     profile = await prisma.agentProfile.create({
       data: {
         workspaceId,
         userId,
         availability: "AVAILABLE",
         maxCapacity: 10,
-        autoAssignmentEnabled: true,
-        title: "Agent SAV",
+        autoAssignmentEnabled: getDefaultAutoAssignmentForRole(role),
+        title:
+          role === ROLES.OWNER
+            ? "Propriétaire"
+            : role === ROLES.ADMIN
+            ? "Responsable SAV"
+            : role === ROLES.MANAGER
+            ? "Superviseur SAV"
+            : "Conseiller SAV",
       },
       include: {
         user: {
@@ -77,14 +119,6 @@ export async function getOrCreateAgentProfile(workspaceId, userId) {
       },
     });
   }
-
-  const [presenceInfo, membership] = await Promise.all([
-    getUserPresence({ workspaceId, userId }),
-    prisma.membership.findUnique({
-      where: { userId_workspaceId: { userId, workspaceId } },
-      select: { status: true, role: true },
-    }),
-  ]);
 
   const activeSkills = (profile.skills || []).filter((s) => s.skill && s.skill.isActive !== false);
 
@@ -446,9 +480,9 @@ export async function getTicketDetails(workspaceId, ticketId, userId, userRole) 
 }
 
 /**
- * Create a new ticket with automatic or explicit assignment
+ * Create a new ticket with automatic, inherited, or explicit assignment
  */
-export async function createTicket(workspaceId, createdById, ticketData) {
+export async function createTicket(workspaceId, createdById, ticketData, userRole = null) {
   const {
     title,
     description,
@@ -459,12 +493,53 @@ export async function createTicket(workspaceId, createdById, ticketData) {
     customerEmail,
     conversationId,
     assignedAgentId,
+    autoAssign,
   } = ticketData;
+
+  let linkedConversation = null;
+  if (conversationId) {
+    const authRes = await authorizeConversationAccess(
+      workspaceId,
+      conversationId,
+      createdById,
+      userRole,
+      { requireContribute: true }
+    );
+    linkedConversation = authRes.conversation;
+  }
+
+  let validatedExplicitAgentId;
+  if (assignedAgentId !== undefined) {
+    if (assignedAgentId === null || assignedAgentId === "") {
+      validatedExplicitAgentId = null;
+    } else {
+      const targetMembership = await prisma.membership.findUnique({
+        where: { userId_workspaceId: { userId: assignedAgentId, workspaceId } },
+        select: { status: true },
+      });
+      if (!targetMembership || targetMembership.status !== "ACTIVE") {
+        const err = new Error("L'agent sélectionné n'est pas actif dans cet espace de travail.");
+        err.status = 400;
+        throw err;
+      }
+      validatedExplicitAgentId = assignedAgentId;
+    }
+  }
 
   // Transaction atomique : création du ticket, assignation et événement Outbox
   const ticket = await prisma.$transaction(async (tx) => {
     const count = await tx.ticket.count({ where: { workspaceId } });
     const reference = `TK-${new Date().getFullYear()}-${String(count + 1).padStart(4, "0")}`;
+
+    const resolvedCustomerName = (
+      customerName ||
+      linkedConversation?.customerName ||
+      "Client"
+    ).trim();
+    const resolvedDescription = (
+      description ||
+      `Dossier SAV ouvert depuis la conversation avec ${resolvedCustomerName}.`
+    ).trim();
 
     const created = await tx.ticket.create({
       data: {
@@ -472,42 +547,150 @@ export async function createTicket(workspaceId, createdById, ticketData) {
         createdById,
         reference,
         title: title.trim(),
-        description: description.trim(),
-        category: category ? category.trim() : null,
+        description: resolvedDescription,
+        category: category ? category.trim() : linkedConversation?.category || null,
         priority,
         status: "PENDING_ASSIGNMENT",
-        customerName: customerName.trim(),
-        customerPhone: customerPhone ? customerPhone.trim() : null,
-        customerEmail: customerEmail ? customerEmail.trim() : null,
-        conversationId: conversationId || null,
+        customerName: resolvedCustomerName,
+        customerPhone: customerPhone ? customerPhone.trim() : linkedConversation?.customerPhone || null,
+        customerEmail: customerEmail ? customerEmail.trim() : linkedConversation?.customerEmail || null,
+        conversationId: linkedConversation ? linkedConversation.id : null,
         slaDueAt: new Date(Date.now() + 48 * 60 * 60 * 1000), // Default 48h SLA
       },
     });
 
-    let finalAssignedAgentId = assignedAgentId;
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: createdById,
+      actorType: "HUMAN",
+      category: "TICKET",
+      action: AUDIT_ACTIONS.TICKET_CREATED,
+      entityType: "TICKET",
+      entityId: created.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: linkedConversation ? "CONVERSATION_LINK" : "WEB_APP",
+      newValue: { status: "PENDING_ASSIGNMENT", priority },
+      details: {
+        reference: created.reference,
+        conversationId: linkedConversation ? linkedConversation.id : null,
+        customerName: resolvedCustomerName,
+      },
+      triggerRelay: false,
+    });
 
-    if (assignedAgentId) {
-      await tx.ticket.update({
-        where: { id: created.id },
-        data: {
-          assignedAgentId,
-          status: "OPEN",
-        },
-      });
+    let finalAssignedAgentId = null;
 
-      await tx.ticketAssignment.create({
-        data: {
+    if (validatedExplicitAgentId !== undefined) {
+      finalAssignedAgentId = validatedExplicitAgentId;
+      if (finalAssignedAgentId) {
+        await tx.ticket.update({
+          where: { id: created.id },
+          data: {
+            assignedAgentId: finalAssignedAgentId,
+            status: "OPEN",
+          },
+        });
+
+        await tx.ticketAssignment.create({
+          data: {
+            ticketId: created.id,
+            newAgentId: finalAssignedAgentId,
+            assignedById: createdById,
+            reason: "Attribution manuelle lors de la création",
+          },
+        });
+
+        await recordWorkspaceActivitySafe(tx, {
+          workspaceId,
+          userId: createdById,
+          actorType: "HUMAN",
+          category: "TICKET",
+          action: AUDIT_ACTIONS.TICKET_ASSIGNED,
+          entityType: "TICKET",
+          entityId: created.id,
+          severity: "INFO",
+          retentionClass: "OPERATIONAL",
+          source: "MANUAL_CREATION",
+          previousValue: { assignedAgentId: null },
+          newValue: { assignedAgentId: finalAssignedAgentId, status: "OPEN" },
+          details: { reference: created.reference },
+          triggerRelay: false,
+        });
+      }
+    } else if (linkedConversation) {
+      // Règle métier : un ticket créé depuis une conversation hérite par défaut du responsable de la conversation
+      if (linkedConversation.assignedAgentId) {
+        finalAssignedAgentId = linkedConversation.assignedAgentId;
+        await tx.ticket.update({
+          where: { id: created.id },
+          data: {
+            assignedAgentId: finalAssignedAgentId,
+            status: "OPEN",
+          },
+        });
+
+        await tx.ticketAssignment.create({
+          data: {
+            ticketId: created.id,
+            newAgentId: finalAssignedAgentId,
+            assignedById: createdById,
+            reason: "Hérité du responsable de la conversation liée",
+          },
+        });
+
+        await tx.ticketActivity.create({
+          data: {
+            ticketId: created.id,
+            authorId: createdById,
+            type: "ASSIGNMENT",
+            content: "Ticket attribué par défaut au responsable de la conversation.",
+          },
+        });
+
+        await recordWorkspaceActivitySafe(tx, {
+          workspaceId,
+          userId: createdById,
+          actorType: "HUMAN",
+          category: "TICKET",
+          action: AUDIT_ACTIONS.TICKET_ASSIGNED,
+          entityType: "TICKET",
+          entityId: created.id,
+          severity: "INFO",
+          retentionClass: "OPERATIONAL",
+          source: "INHERITED_FROM_CONVERSATION",
+          previousValue: { assignedAgentId: null },
+          newValue: { assignedAgentId: finalAssignedAgentId, status: "OPEN" },
+          details: { reference: created.reference, conversationId: linkedConversation.id },
+          triggerRelay: false,
+        });
+      } else if (autoAssign === true) {
+        const assignmentResult = await autoAssignTicket({
           ticketId: created.id,
-          newAgentId: assignedAgentId,
-          assignedById: createdById,
-          reason: "Attribution manuelle lors de la création",
-        },
-      });
+          workspaceId,
+          category: created.category,
+          priority,
+          tx,
+        });
+        if (assignmentResult?.agentId) {
+          finalAssignedAgentId = assignmentResult.agentId;
+        }
+      } else {
+        // Conversation non attribuée : le ticket reste non attribué par défaut (file d'attente)
+        await tx.ticketActivity.create({
+          data: {
+            ticketId: created.id,
+            authorId: createdById,
+            type: "ASSIGNMENT_PENDING",
+            content: "Ticket créé depuis une conversation non attribuée — conservé en file d'attente.",
+          },
+        });
+      }
     } else {
       const assignmentResult = await autoAssignTicket({
         ticketId: created.id,
         workspaceId,
-        category,
+        category: created.category,
         priority,
         tx,
       });
@@ -539,7 +722,28 @@ export async function createTicket(workspaceId, createdById, ticketData) {
   });
 
   // Déclenchement asynchrone non-bloquant du dispatcher (fire-and-forget)
+  triggerAuditRelayAsync(workspaceId);
   dispatchOutboxEvents().catch((e) => logger.warn(`[OutboxDispatcher] Déclenchement automatique différé: ${e.message}`));
+
+  const freshTicketForNotif = await prisma.ticket.findUnique({
+    where: { id: ticket.id },
+    select: { id: true, reference: true, title: true, priority: true, assignedAgentId: true, conversationId: true },
+  }).catch(() => null);
+
+  if (freshTicketForNotif?.assignedAgentId && freshTicketForNotif.assignedAgentId !== createdById) {
+    const creator = createdById
+      ? await prisma.user.findUnique({ where: { id: createdById }, select: { firstName: true, lastName: true } }).catch(() => null)
+      : null;
+    const actorName = creator ? `${creator.firstName} ${creator.lastName}`.trim() : "Zalisk";
+    notifyTicketEvent(workspaceId, {
+      eventType: NOTIFICATION_TYPES.TICKET_ASSIGNED,
+      ticket: freshTicketForNotif,
+      actorUserId: createdById,
+      actorName,
+      targetUserId: freshTicketForNotif.assignedAgentId,
+    }).catch(() => {});
+  }
+
   dispatchMetricsRefreshJob({
     workspaceId,
     triggeredBy: "ticket_created",
@@ -552,6 +756,9 @@ export async function createTicket(workspaceId, createdById, ticketData) {
     include: {
       assignedAgent: {
         select: { id: true, firstName: true, lastName: true },
+      },
+      conversation: {
+        select: { id: true, assignedAgentId: true, status: true },
       },
     },
   });
@@ -579,50 +786,116 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
     } else if (status === "CLOSED") {
       updates.closedAt = new Date();
     }
-
-    await prisma.ticketActivity.create({
-      data: {
-        ticketId,
-        authorId: userId,
-        type: "STATUS_CHANGE",
-        content: `Statut modifié de ${ticket.status} à ${status}`,
-      },
-    });
   }
 
   if (priority && priority !== ticket.priority) {
     updates.priority = priority;
-    await prisma.ticketActivity.create({
-      data: {
-        ticketId,
-        authorId: userId,
-        type: "PRIORITY_CHANGE",
-        content: `Priorité modifiée de ${ticket.priority} à ${priority}`,
-      },
-    });
   }
 
-  if (note && note.trim()) {
-    await prisma.ticketActivity.create({
-      data: {
-        ticketId,
-        authorId: userId,
-        type: "NOTE",
-        content: note.trim(),
-      },
-    });
+  const hasNote = Boolean(note && note.trim());
+  const hasUpdates = Object.keys(updates).length > 0;
+
+  if (!hasUpdates && !hasNote) {
+    return ticket;
   }
 
-  if (Object.keys(updates).length > 0) {
-    const updated = await prisma.ticket.update({
-      where: { id: ticketId },
-      data: updates,
-    });
+  const updated = await prisma.$transaction(async (tx) => {
+    let savedTicket = ticket;
+
+    if (updates.status) {
+      await tx.ticketActivity.create({
+        data: {
+          ticketId,
+          authorId: userId,
+          type: "STATUS_CHANGE",
+          content: `Statut modifié de ${ticket.status} à ${status}`,
+        },
+      });
+      await recordWorkspaceActivitySafe(tx, {
+        workspaceId,
+        userId,
+        actorType: "HUMAN",
+        category: "TICKET",
+        action: AUDIT_ACTIONS.TICKET_STATUS_CHANGED,
+        entityType: "TICKET",
+        entityId: ticketId,
+        severity: "INFO",
+        retentionClass: "OPERATIONAL",
+        source: "WEB_APP",
+        previousValue: { status: ticket.status },
+        newValue: { status },
+        details: { reference: ticket.reference },
+        triggerRelay: false,
+      });
+    }
+
+    if (updates.priority) {
+      await tx.ticketActivity.create({
+        data: {
+          ticketId,
+          authorId: userId,
+          type: "PRIORITY_CHANGE",
+          content: `Priorité modifiée de ${ticket.priority} à ${priority}`,
+        },
+      });
+      await recordWorkspaceActivitySafe(tx, {
+        workspaceId,
+        userId,
+        actorType: "HUMAN",
+        category: "TICKET",
+        action: AUDIT_ACTIONS.TICKET_PRIORITY_CHANGED,
+        entityType: "TICKET",
+        entityId: ticketId,
+        severity: priority === "URGENT" ? "WARNING" : "INFO",
+        retentionClass: "OPERATIONAL",
+        source: "WEB_APP",
+        previousValue: { priority: ticket.priority },
+        newValue: { priority },
+        details: { reference: ticket.reference },
+        triggerRelay: false,
+      });
+    }
+
+    if (hasNote) {
+      await tx.ticketActivity.create({
+        data: {
+          ticketId,
+          authorId: userId,
+          type: "NOTE",
+          content: note.trim(),
+        },
+      });
+      await recordWorkspaceActivitySafe(tx, {
+        workspaceId,
+        userId,
+        actorType: "HUMAN",
+        category: "TICKET",
+        action: AUDIT_ACTIONS.TICKET_NOTE_ADDED,
+        entityType: "TICKET",
+        entityId: ticketId,
+        severity: "INFO",
+        retentionClass: "OPERATIONAL",
+        source: "WEB_APP",
+        details: { reference: ticket.reference },
+        triggerRelay: false,
+      });
+    }
+
+    if (hasUpdates) {
+      savedTicket = await tx.ticket.update({
+        where: { id: ticketId },
+        data: updates,
+      });
+    }
+
+    return savedTicket;
+  });
+
+  triggerAuditRelayAsync(workspaceId);
+  if (hasUpdates) {
     invalidateWorkspaceDataCache(workspaceId).catch(() => {});
-    return updated;
   }
-
-  return ticket;
+  return updated;
 }
 
 /**
@@ -692,6 +965,25 @@ export async function shareTicket(workspaceId, ticketId, currentUserId, userRole
       },
     });
 
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: currentUserId,
+      actorType: "HUMAN",
+      category: "TICKET",
+      action: AUDIT_ACTIONS.TICKET_SHARED,
+      entityType: "TICKET",
+      entityId: ticketId,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      newValue: { targetAgentId, accessLevel, expiresAt: expiresAt || null },
+      details: {
+        reference: ticket.reference,
+        targetName: `${targetMembership.user.firstName} ${targetMembership.user.lastName}`.trim(),
+      },
+      triggerRelay: false,
+    });
+
     const safeTarget = targetAgentId ? String(targetAgentId).replace(/[^a-z0-9]/g, "-") : "all";
     const deterministicJobId = `ticket-notif-${ticketId}-shared-${safeTarget}`;
 
@@ -714,7 +1006,24 @@ export async function shareTicket(workspaceId, ticketId, currentUserId, userRole
     return createdShare;
   });
 
+  triggerAuditRelayAsync(workspaceId);
   dispatchOutboxEvents().catch((e) => logger.warn(`[OutboxDispatcher] Déclenchement automatique différé: ${e.message}`));
+
+  if (targetAgentId && targetAgentId !== currentUserId) {
+    const actingUser = await prisma.user.findUnique({
+      where: { id: currentUserId },
+      select: { firstName: true, lastName: true },
+    }).catch(() => null);
+    const actorName = actingUser ? `${actingUser.firstName} ${actingUser.lastName}`.trim() : "Un collègue";
+    notifyTicketEvent(workspaceId, {
+      eventType: NOTIFICATION_TYPES.TICKET_SHARED,
+      ticket,
+      actorUserId: currentUserId,
+      actorName,
+      targetUserId: targetAgentId,
+      accessLevel,
+    }).catch(() => {});
+  }
 
   return share;
 }
@@ -795,6 +1104,27 @@ export async function reassignTicket(workspaceId, ticketId, currentUserId, userR
       },
     });
 
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: currentUserId,
+      actorType: "HUMAN",
+      category: "TICKET",
+      action: AUDIT_ACTIONS.TICKET_REASSIGNED,
+      entityType: "TICKET",
+      entityId: ticketId,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { assignedAgentId: previousAgentId || null },
+      newValue: { assignedAgentId: newAgentId },
+      details: {
+        reference: ticket.reference,
+        newAgentName: `${newAgentMembership.user.firstName} ${newAgentMembership.user.lastName}`.trim(),
+        reason: reason || null,
+      },
+      triggerRelay: false,
+    });
+
     const safeTarget = newAgentId ? String(newAgentId).replace(/[^a-z0-9]/g, "-") : "all";
     const deterministicJobId = `ticket-notif-${ticketId}-reassigned-${safeTarget}`;
 
@@ -817,7 +1147,24 @@ export async function reassignTicket(workspaceId, ticketId, currentUserId, userR
     return updated;
   });
 
+  triggerAuditRelayAsync(workspaceId);
   dispatchOutboxEvents().catch((e) => logger.warn(`[OutboxDispatcher] Déclenchement automatique différé: ${e.message}`));
+
+  if (newAgentId && newAgentId !== currentUserId) {
+    const actingUser = await prisma.user.findUnique({
+      where: { id: currentUserId },
+      select: { firstName: true, lastName: true },
+    }).catch(() => null);
+    const actorName = actingUser ? `${actingUser.firstName} ${actingUser.lastName}`.trim() : "Superviseur";
+    notifyTicketEvent(workspaceId, {
+      eventType: NOTIFICATION_TYPES.TICKET_REASSIGNED,
+      ticket: result,
+      actorUserId: currentUserId,
+      actorName,
+      targetUserId: newAgentId,
+      reason: reason || null,
+    }).catch(() => {});
+  }
 
   dispatchMetricsRefreshJob({
     workspaceId,
@@ -874,6 +1221,7 @@ export async function authorizeConversationAccess(
 
   const effectiveRole = membership.role || userRole;
 
+  const now = new Date();
   const conversation = await prisma.conversation.findFirst({
     where: { id: conversationId, workspaceId },
     include: {
@@ -881,17 +1229,30 @@ export async function authorizeConversationAccess(
         select: { id: true, firstName: true, lastName: true, email: true },
       },
       shares: {
+        where: {
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
         include: {
-          agent: { select: { id: true, firstName: true, lastName: true } },
+          agent: { select: { id: true, firstName: true, lastName: true, email: true } },
+          sharedBy: { select: { id: true, firstName: true, lastName: true } },
         },
       },
       tickets: {
-        select: { id: true, reference: true, title: true, status: true },
+        select: { id: true, reference: true, title: true, status: true, priority: true, assignedAgentId: true },
       },
       ...(includeMessages
         ? {
             messages: {
               orderBy: { createdAt: "asc" },
+            },
+            assignments: {
+              include: {
+                previousAgent: { select: { id: true, firstName: true, lastName: true } },
+                newAgent: { select: { id: true, firstName: true, lastName: true } },
+                assignedBy: { select: { id: true, firstName: true, lastName: true } },
+              },
+              orderBy: { createdAt: "desc" },
+              take: 25,
             },
           }
         : {}),
@@ -907,7 +1268,9 @@ export async function authorizeConversationAccess(
   const isSupervisorOrAbove = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(effectiveRole);
   const isAssigned = Boolean(conversation.assignedAgentId && conversation.assignedAgentId === userId);
   const shareRecord = (conversation.shares || []).find(
-    (s) => s.agentId === userId || s.agent?.id === userId
+    (s) =>
+      (s.agentId === userId || s.agent?.id === userId) &&
+      (!s.expiresAt || new Date(s.expiresAt) > now)
   );
 
   const canRead = isSupervisorOrAbove || isAssigned || Boolean(shareRecord);
@@ -941,12 +1304,12 @@ export async function authorizeConversationAccess(
 }
 
 /**
- * Get conversations assigned or shared with current agent
+ * Get conversations scoped to role & supervision view ('mine' | 'shared' | 'unassigned' | 'all')
  */
 export async function getMyConversations(workspaceId, userId, userRole, options = {}) {
-  const { search = "", status, limit = 20, offset = 0 } = options;
+  const { search = "", status, scope = "default", limit = 50, offset = 0 } = options;
 
-  const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
+  const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 100);
   const parsedOffset = Math.max(parseInt(offset, 10) || 0, 0);
 
   const membership = userId
@@ -964,17 +1327,60 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
 
   const effectiveRole = membership.role || userRole;
   const isSupervisorOrAbove = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(effectiveRole);
+  const now = new Date();
 
   const where = {
     workspaceId,
   };
 
   if (!isSupervisorOrAbove) {
-    // Restrict agent strictly to assigned or shared
-    where.OR = [
-      { assignedAgentId: userId },
-      { shares: { some: { agentId: userId } } },
-    ];
+    if (scope === "mine") {
+      where.assignedAgentId = userId;
+    } else if (scope === "shared") {
+      where.shares = {
+        some: {
+          agentId: userId,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+      };
+      where.NOT = { assignedAgentId: userId };
+    } else {
+      // Restrict agent strictly to assigned or active non-expired shares (never unassigned/other agents)
+      where.OR = [
+        { assignedAgentId: userId },
+        {
+          shares: {
+            some: {
+              agentId: userId,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+          },
+        },
+      ];
+    }
+  } else {
+    if (scope === "mine") {
+      where.OR = [
+        { assignedAgentId: userId },
+        {
+          shares: {
+            some: {
+              agentId: userId,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+          },
+        },
+      ];
+    } else if (scope === "unassigned") {
+      where.assignedAgentId = null;
+    } else if (scope === "shared") {
+      where.shares = {
+        some: {
+          agentId: userId,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+      };
+    }
   }
 
   if (status) {
@@ -982,7 +1388,15 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
   }
 
   if (search.trim()) {
-    where.customerName = { contains: search.trim(), mode: "insensitive" };
+    const term = search.trim();
+    const searchOr = [
+      { customerName: { contains: term, mode: "insensitive" } },
+      { customerPhone: { contains: term, mode: "insensitive" } },
+      { customerEmail: { contains: term, mode: "insensitive" } },
+      { tickets: { some: { reference: { contains: term, mode: "insensitive" } } } },
+      { messages: { some: { content: { contains: term, mode: "insensitive" } } } },
+    ];
+    where.AND = [...(where.AND || []), { OR: searchOr }];
   }
 
   const [total, conversations] = await Promise.all([
@@ -994,8 +1408,10 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
           select: { id: true, firstName: true, lastName: true, email: true },
         },
         shares: {
-          where: { agentId: userId },
-          select: { accessLevel: true },
+          where: {
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+          select: { id: true, agentId: true, accessLevel: true, expiresAt: true },
         },
         messages: {
           orderBy: { createdAt: "desc" },
@@ -1008,17 +1424,28 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
     }),
   ]);
 
+  const convIds = conversations.map((c) => c.id);
+  const { unreadMap } = await computeConversationUnreadMapForUser(
+    workspaceId,
+    userId,
+    effectiveRole,
+    convIds
+  );
+
   const sanitizedConversations = conversations.map((conv) => {
     const isAssigned = conv.assignedAgentId === userId;
-    const share = (conv.shares || [])[0];
+    const share = (conv.shares || []).find((s) => s.agentId === userId);
     const isShared = !isSupervisorOrAbove && !isAssigned && Boolean(share);
     const myAccessLevel = isSupervisorOrAbove || isAssigned ? "CONTRIBUTE" : share?.accessLevel || null;
+    const readInfo = unreadMap[conv.id];
 
     if (!conv.messages || conv.messages.length === 0) {
       return {
         ...conv,
         isShared,
         myAccessLevel,
+        unreadCount: readInfo?.unreadCount || 0,
+        lastReadAt: readInfo?.lastReadAt || null,
       };
     }
 
@@ -1026,6 +1453,8 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
       ...conv,
       isShared,
       myAccessLevel,
+      unreadCount: readInfo?.unreadCount || 0,
+      lastReadAt: readInfo?.lastReadAt || null,
       messages: conv.messages.map((m) => {
         const parsed = parseMessageWithAttachments(m.content);
         return {
@@ -1040,54 +1469,113 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
 }
 
 /**
- * Get conversation details and all message history (including internal notes)
+ * Get conversation details and message history (supports optional progressive pagination with limit & beforeId)
  */
-export async function getConversationDetails(workspaceId, conversationId, userId, userRole) {
+export async function getConversationDetails(
+  workspaceId,
+  conversationId,
+  userId,
+  userRole,
+  { limit = null, beforeId = null } = {}
+) {
   const { conversation, isShared, myAccessLevel } = await authorizeConversationAccess(
     workspaceId,
     conversationId,
     userId,
     userRole,
-    { requireContribute: false, includeMessages: true }
+    { requireContribute: false, includeMessages: !limit }
   );
 
   const buildAgentAttachmentUrl = (fileName) =>
-    `/api/workspaces/${encodeURIComponent(workspaceId)}/agents/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(fileName)}`;
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/agent/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(fileName)}`;
 
-  const hydratedMessages = (conversation.messages || []).map((m) => {
+  let rawMessages = conversation.messages || [];
+  let hasMoreMessages = false;
+  let totalMessagesCount = rawMessages.length;
+
+  const parsedLimit = limit ? Math.min(Math.max(parseInt(limit, 10) || 50, 1), 150) : null;
+  if (parsedLimit) {
+    let beforeDate = null;
+    if (beforeId) {
+      const refMsg = await prisma.conversationMessage.findFirst({
+        where: { id: String(beforeId), conversationId },
+        select: { createdAt: true },
+      });
+      if (refMsg) beforeDate = refMsg.createdAt;
+    }
+
+    const [totalCnt, pageDesc] = await Promise.all([
+      prisma.conversationMessage.count({ where: { conversationId } }),
+      prisma.conversationMessage.findMany({
+        where: {
+          conversationId,
+          ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}),
+        },
+        orderBy: { createdAt: "desc" },
+        take: parsedLimit + 1,
+      }),
+    ]);
+
+    totalMessagesCount = totalCnt;
+    hasMoreMessages = pageDesc.length > parsedLimit;
+    rawMessages = (hasMoreMessages ? pageDesc.slice(0, parsedLimit) : pageDesc).reverse();
+  }
+
+  const hydratedMessages = rawMessages.map((m) => {
     const parsed = parseMessageWithAttachments(m.content, buildAgentAttachmentUrl);
     return {
       ...m,
       content: parsed.content,
       attachments: parsed.attachments,
+      replyTo: parsed.replyTo || null,
     };
   });
+
+  const customerTyping = await getCustomerTypingState(conversationId).catch(() => ({ isTyping: false }));
 
   return {
     ...conversation,
     isShared,
     myAccessLevel,
     messages: hydratedMessages,
+    hasMoreMessages,
+    totalMessagesCount,
+    customerTyping,
   };
 }
 
 /**
- * Send a message or internal note in a conversation (Operational without WhatsApp)
+ * Send a message or internal note in a conversation (supports text, attachments and replyTo)
  */
 export async function sendConversationMessage(
   workspaceId,
   conversationId,
   userId,
-  { content, isInternalNote = false },
+  { content = "", isInternalNote = false, attachments = [], replyTo = null },
   userRole = null
 ) {
-  const { conversation } = await authorizeConversationAccess(
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
     workspaceId,
     conversationId,
     userId,
     userRole,
     { requireContribute: true }
   );
+
+  const cleanText = String(content || "").trim();
+  const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+  if (!cleanText && !hasAttachments) {
+    const err = new Error("Le message doit contenir du texte ou au moins une pièce jointe.");
+    err.status = 400;
+    throw err;
+  }
+
+  let savedAttachments = [];
+  if (hasAttachments) {
+    savedAttachments = await savePublicChatAttachments(conversationId, attachments);
+  }
+
+  const encodedContent = encodeMessageWithAttachments(cleanText, savedAttachments, replyTo);
 
   const senderUser = await prisma.user.findUnique({
     where: { id: userId },
@@ -1102,7 +1590,7 @@ export async function sendConversationMessage(
       senderId: userId,
       senderType: isInternalNote ? "INTERNAL_NOTE" : "AGENT_REPLY",
       senderName,
-      content: content.trim(),
+      content: encodedContent,
       isInternalNote: Boolean(isInternalNote),
     },
   });
@@ -1115,32 +1603,159 @@ export async function sendConversationMessage(
     },
   });
 
+  const buildAgentAttachmentUrl = (fileName) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/agent/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(fileName)}`;
+  const parsedMsg = parseMessageWithAttachments(message.content, buildAgentAttachmentUrl);
+  const previewText = parsedMsg.content || (parsedMsg.attachments.length > 0 ? `📎 ${parsedMsg.attachments.length} pièce(s) jointe(s)` : "");
+
+  await setAgentTyping({ conversationId, userId, isTyping: false }).catch(() => {});
+
+  await recordWorkspaceActivitySafe(prisma, {
+    workspaceId,
+    userId,
+    actorType: "HUMAN",
+    category: "CONVERSATION",
+    action: isInternalNote
+      ? AUDIT_ACTIONS.CONVERSATION_INTERNAL_NOTE_ADDED
+      : AUDIT_ACTIONS.CONVERSATION_REPLY_SENT,
+    entityType: "CONVERSATION",
+    entityId: conversationId,
+    severity: "INFO",
+    retentionClass: "OPERATIONAL",
+    source: "WEB_APP",
+    previousValue: isInternalNote ? null : { status: conversation.status },
+    newValue: isInternalNote ? null : { status: "WAITING_CUSTOMER" },
+    details: {
+      messageId: message.id,
+      senderType: message.senderType,
+      customerName: conversation.customerName,
+      attachmentCount: savedAttachments.length,
+    },
+  });
+
   // Diffuser l'événement en temps réel sur Pulse
   publishPulseMessageEvent(workspaceId, {
     conversationId,
     messageId: message.id,
     senderType: message.senderType,
     senderName: message.senderName,
-    content: message.content,
+    content: previewText,
     isInternalNote: message.isInternalNote,
     assignedAgentId: conversation.assignedAgentId,
     customerName: conversation.customerName,
     category: conversation.category || "Général",
   }).catch((e) => logger.warn(`[Pulse] Échec diffusion message: ${e.message}`));
 
+  // Marquer automatiquement comme lue pour l'expéditeur (ses propres messages ne sont jamais non lus)
+  markConversationReadForUser(workspaceId, userId, effectiveRole, conversationId, {
+    lastReadMessageId: message.id,
+  }).catch(() => {});
+
+  // Si note interne, notifier les autres participants autorisés (jamais l'auteur lui-même)
+  if (isInternalNote) {
+    notifyConversationEvent(workspaceId, {
+      eventType: NOTIFICATION_TYPES.CONVERSATION_MESSAGE,
+      conversation,
+      actorUserId: userId,
+      actorName: message.senderName,
+      preview: previewText,
+      messageId: message.id,
+      isInternalNote: true,
+    }).catch(() => {});
+  }
+
   if (!isInternalNote) {
+    publishPublicChatEvent(conversationId, {
+      type: "TYPING",
+      isEnterpriseTyping: false,
+      typingAgentName: null,
+    }).catch(() => {});
+
+    publishPublicChatEvent(conversationId, {
+      type: "MESSAGE_CREATED",
+      messageId: message.id,
+      senderType: message.senderType,
+      senderName: message.senderName,
+      content: parsedMsg.content,
+      replyTo: parsedMsg.replyTo || null,
+      attachments: parsedMsg.attachments.map((a) => ({
+        id: a.id,
+        name: a.name,
+        size: a.size,
+        type: a.type,
+        isImage: a.isImage,
+        fileName: a.fileName,
+      })),
+      createdAt: message.createdAt,
+    }).catch(() => {});
+
     dispatchCustomerReplyAlertJob({
       workspaceId,
       conversationId,
       messageId: message.id,
       senderName: message.senderName,
-      contentPreview: message.content,
+      contentPreview: previewText,
     }).catch(() => {});
   }
 
   invalidateWorkspaceDataCache(workspaceId).catch(() => {});
 
-  return message;
+  return {
+    ...message,
+    content: parsedMsg.content,
+    attachments: parsedMsg.attachments,
+    replyTo: parsedMsg.replyTo || null,
+  };
+}
+
+/**
+ * Émet un indicateur éphémère de saisie agent (jamais consigné en DB / AuditLog).
+ */
+export async function emitAgentConversationTyping(
+  workspaceId,
+  conversationId,
+  userId,
+  userRole,
+  { isTyping = false }
+) {
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    userId,
+    userRole,
+    { requireContribute: true, includeMessages: false }
+  );
+
+  const actor = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { firstName: true, lastName: true },
+  });
+  const agentName = actor ? `${actor.firstName || ""} ${actor.lastName || ""}`.trim() || "Conseiller SAV" : "Conseiller SAV";
+
+  await setAgentTyping({
+    conversationId,
+    userId,
+    agentName,
+    isTyping: Boolean(isTyping),
+  });
+
+  await Promise.all([
+    publishPublicChatEvent(conversationId, {
+      type: "TYPING",
+      isEnterpriseTyping: Boolean(isTyping),
+      typingAgentName: Boolean(isTyping) ? agentName : null,
+    }),
+    publishPulseTypingEvent(workspaceId, {
+      conversationId,
+      actorType: "AGENT",
+      actorId: userId,
+      actorName: agentName,
+      isTyping: Boolean(isTyping),
+      assignedAgentId: conversation.assignedAgentId,
+    }),
+  ]);
+
+  return { ok: true, isTyping: Boolean(isTyping) };
 }
 
 /**
@@ -1153,7 +1768,7 @@ export async function createCustomerMessage(
   userId = null,
   userRole = null
 ) {
-  const { conversation } = await authorizeConversationAccess(
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
     workspaceId,
     conversationId,
     userId,
@@ -1181,6 +1796,24 @@ export async function createCustomerMessage(
     },
   });
 
+  if (conversation.status === "RESOLVED" || conversation.status === "CLOSED") {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId: null,
+      actorType: "SYSTEM",
+      category: "CONVERSATION",
+      action: AUDIT_ACTIONS.CONVERSATION_STATUS_CHANGED,
+      entityType: "CONVERSATION",
+      entityId: conversationId,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "CUSTOMER_MESSAGE",
+      previousValue: { status: conversation.status },
+      newValue: { status: "ACTIVE" },
+      details: { customerName: name, reason: "CUSTOMER_REOPENED" },
+    });
+  }
+
   publishPulseMessageEvent(workspaceId, {
     conversationId,
     messageId: message.id,
@@ -1192,6 +1825,14 @@ export async function createCustomerMessage(
     customerName: name,
     category: conversation.category || "Général",
   }).catch((e) => logger.warn(`[Pulse] Échec diffusion message client: ${e.message}`));
+
+  notifyConversationEvent(workspaceId, {
+    eventType: NOTIFICATION_TYPES.CONVERSATION_MESSAGE,
+    conversation,
+    actorName: name,
+    preview: message.content,
+    messageId: message.id,
+  }).catch(() => {});
 
   dispatchAgentMessageAlertJob({
     workspaceId,
@@ -1209,10 +1850,19 @@ export async function createCustomerMessage(
 }
 
 /**
- * Crée une véritable nouvelle conversation assignée et diffuse l'événement NEW NODE
+ * Crée une nouvelle conversation interne/portail via le moteur d'attribution centralisé
  */
-export async function createAgentConversation(workspaceId, userId, conversationData) {
-  const { customerName, customerPhone, customerEmail, category = "Assistance SAV", priority = "MEDIUM", initialMessage } = conversationData;
+export async function createAgentConversation(workspaceId, userId, conversationData = {}, userRole = null) {
+  const {
+    customerName,
+    customerPhone,
+    customerEmail,
+    category = "Assistance SAV",
+    priority = "MEDIUM",
+    initialMessage,
+    assignedAgentId,
+    autoAssign = true,
+  } = conversationData;
 
   if (!customerName || !customerName.trim()) {
     const error = new Error("Le nom du client est obligatoire.");
@@ -1220,29 +1870,126 @@ export async function createAgentConversation(workspaceId, userId, conversationD
     throw error;
   }
 
-  const conversation = await prisma.conversation.create({
-    data: {
-      workspaceId,
-      assignedAgentId: userId,
-      customerName: customerName.trim(),
-      customerPhone: customerPhone ? customerPhone.trim() : null,
-      customerEmail: customerEmail ? customerEmail.trim() : null,
-      category: category.trim(),
-      priority,
-      status: "ACTIVE",
-    },
-  });
+  let validatedTargetId;
+  if (assignedAgentId !== undefined) {
+    if (assignedAgentId === null || assignedAgentId === "") {
+      validatedTargetId = null;
+    } else {
+      const targetMembership = await prisma.membership.findUnique({
+        where: { userId_workspaceId: { userId: assignedAgentId, workspaceId } },
+        select: { status: true },
+      });
+      if (!targetMembership || targetMembership.status !== "ACTIVE") {
+        const error = new Error("L'agent sélectionné n'est pas actif dans cet espace de travail.");
+        error.status = 400;
+        throw error;
+      }
+      validatedTargetId = assignedAgentId;
+    }
+  }
 
-  if (initialMessage && initialMessage.trim()) {
-    await prisma.conversationMessage.create({
+  const { conversation, assignResult } = await runWithWorkspaceAssignmentLock(workspaceId, null, async (tx) => {
+    const created = await tx.conversation.create({
       data: {
-        conversationId: conversation.id,
-        senderType: "CUSTOMER",
-        senderName: customerName.trim(),
-        content: initialMessage.trim(),
+        workspaceId,
+        assignedAgentId: validatedTargetId !== undefined ? validatedTargetId : null,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone ? customerPhone.trim() : null,
+        customerEmail: customerEmail ? customerEmail.trim() : null,
+        category: category.trim(),
+        priority,
+        status: "ACTIVE",
       },
     });
-  }
+
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId,
+      actorType: "HUMAN",
+      category: "CONVERSATION",
+      action: AUDIT_ACTIONS.CONVERSATION_CREATED,
+      entityType: "CONVERSATION",
+      entityId: created.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      newValue: { status: "ACTIVE", channel: "PORTAL" },
+      details: {
+        customerName: created.customerName,
+        category: created.category,
+        priority,
+      },
+      triggerRelay: false,
+    });
+
+    if (initialMessage && initialMessage.trim()) {
+      await tx.conversationMessage.create({
+        data: {
+          conversationId: created.id,
+          senderType: "CUSTOMER",
+          senderName: customerName.trim(),
+          content: initialMessage.trim(),
+        },
+      });
+    }
+
+    let assignRes = { assigned: Boolean(validatedTargetId), agentId: validatedTargetId || null, reason: "EXPLICIT" };
+
+    if (validatedTargetId !== undefined && validatedTargetId) {
+      await tx.conversationAssignment.create({
+        data: {
+          conversationId: created.id,
+          previousAgentId: null,
+          newAgentId: validatedTargetId,
+          assignedById: userId,
+          reason: "Attribution manuelle à la création",
+        },
+      });
+      await tx.agentProfile.updateMany({
+        where: { workspaceId, userId: validatedTargetId },
+        data: { lastAssignedAt: new Date() },
+      });
+      await recordWorkspaceActivitySafe(tx, {
+        workspaceId,
+        userId,
+        actorType: "HUMAN",
+        category: "CONVERSATION",
+        action: AUDIT_ACTIONS.CONVERSATION_ASSIGNED,
+        entityType: "CONVERSATION",
+        entityId: created.id,
+        severity: "INFO",
+        retentionClass: "OPERATIONAL",
+        source: "MANUAL_CREATION",
+        previousValue: { assignedAgentId: null },
+        newValue: { assignedAgentId: validatedTargetId },
+        details: { customerName: created.customerName },
+        triggerRelay: false,
+      });
+    } else if (validatedTargetId === undefined && autoAssign !== false) {
+      assignRes = await assignConversation({
+        conversationId: created.id,
+        workspaceId,
+        category: created.category,
+        reason: "AUTO_AGENT_CONVERSATION",
+        assignedById: userId,
+        tx,
+      });
+      created.assignedAgentId = assignRes.agentId || null;
+    }
+
+    const hydrated = await tx.conversation.findUnique({
+      where: { id: created.id },
+      include: {
+        assignedAgent: {
+          select: { id: true, firstName: true, lastName: true, email: true },
+        },
+      },
+    });
+
+    return { conversation: hydrated, assignResult: assignRes };
+  });
+
+  triggerAuditRelayAsync(workspaceId);
 
   publishPulseConversationEvent(workspaceId, {
     type: PULSE_EVENT_TYPES.CONVERSATION_CREATED,
@@ -1253,21 +2000,729 @@ export async function createAgentConversation(workspaceId, userId, conversationD
     priority: conversation.priority,
     category: conversation.category,
     assignedAgentId: conversation.assignedAgentId,
+    assignedAgentName: assignResult?.agentName || null,
   }).catch((e) => logger.warn(`[Pulse] Échec diffusion nouvelle conversation: ${e.message}`));
+
+  if (conversation.assignedAgentId) {
+    publishPulseEventSafe(workspaceId, {
+      type: PULSE_EVENT_TYPES.CONVERSATION_ASSIGNED,
+      conversationId: conversation.id,
+      customerName: conversation.customerName,
+      category: conversation.category,
+      assignedAgentId: conversation.assignedAgentId,
+      assignedAgentName: assignResult?.agentName || null,
+      status: conversation.status,
+    });
+    if (conversation.assignedAgentId !== userId) {
+      dispatchConversationCollaborationAlertJob({
+        workspaceId,
+        conversationId: conversation.id,
+        eventType: "CONVERSATION_ASSIGNED",
+        targetUserIds: [conversation.assignedAgentId],
+        customerName: conversation.customerName,
+      }).catch(() => {});
+    }
+  } else {
+    publishPulseEventSafe(workspaceId, {
+      type: PULSE_EVENT_TYPES.CONVERSATION_UNASSIGNED,
+      conversationId: conversation.id,
+      customerName: conversation.customerName,
+      category: conversation.category,
+      assignedAgentId: null,
+      reason: assignResult?.reason || "NO_ONLINE_AVAILABLE_AGENTS",
+      status: conversation.status,
+    });
+    notifySupervisorsOfUnassigned(workspaceId, conversation.id, conversation.customerName).catch(() => {});
+  }
 
   invalidateWorkspaceDataCache(workspaceId).catch(() => {});
 
   return conversation;
 }
 
+async function publishPulseEventSafe(workspaceId, payload) {
+  try {
+    const { publishPulseEvent } = await import("./pulseEventService.js");
+    await publishPulseEvent(workspaceId, payload);
+  } catch (e) {
+    logger.warn(`[Pulse] Échec diffusion événement ${payload?.type}: ${e.message}`);
+  }
+}
+
+async function notifySupervisorsOfUnassigned(workspaceId, conversationId, customerName) {
+  const supervisors = await prisma.membership.findMany({
+    where: { workspaceId, status: "ACTIVE", role: { in: [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER] } },
+    select: { userId: true },
+    take: 15,
+  });
+  if (supervisors.length === 0) return;
+  await dispatchConversationCollaborationAlertJob({
+    workspaceId,
+    conversationId,
+    eventType: "CONVERSATION_UNASSIGNED",
+    targetUserIds: supervisors.map((s) => s.userId),
+    customerName,
+  });
+}
+
+/**
+ * Réexamine la file non attribuée et diffuse Pulse + notifications aux nouveaux responsables.
+ */
+export async function triggerWorkspaceQueueRebalance(workspaceId) {
+  if (!workspaceId) return { assignedItems: [] };
+  const { assignedItems } = await rebalanceUnassignedConversations({ workspaceId, maxToAssign: 10 });
+  if (assignedItems.length > 0) {
+    invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+    for (const item of assignedItems) {
+      publishPulseEventSafe(workspaceId, {
+        type: PULSE_EVENT_TYPES.CONVERSATION_ASSIGNED,
+        conversationId: item.conversationId,
+        customerName: item.customerName,
+        category: item.category,
+        priority: item.priority,
+        status: item.status,
+        assignedAgentId: item.assignedAgentId,
+        assignedAgentName: item.assignedAgentName,
+        isRebalanced: true,
+      });
+      dispatchConversationCollaborationAlertJob({
+        workspaceId,
+        conversationId: item.conversationId,
+        eventType: "CONVERSATION_ASSIGNED",
+        targetUserIds: [item.assignedAgentId],
+        customerName: item.customerName,
+        reason: "Conversation en file d'attente attribuée dès votre retour en disponibilité.",
+      }).catch(() => {});
+    }
+  }
+  return { assignedItems };
+}
+
+/**
+ * Crée un ticket depuis une conversation (avec héritage par défaut du responsable)
+ * ou relie un ticket existant de la même entreprise à cette conversation.
+ */
+export async function linkTicketToConversation(workspaceId, conversationId, userId, userRole, payload = {}) {
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    userId,
+    userRole,
+    { requireContribute: true }
+  );
+
+  if (payload.ticketId) {
+    const existingTicket = await prisma.ticket.findFirst({
+      where: { id: payload.ticketId, workspaceId },
+    });
+    if (!existingTicket) {
+      const error = new Error("Ticket introuvable dans cet espace de travail.");
+      error.status = 404;
+      throw error;
+    }
+    const updated = await prisma.ticket.update({
+      where: { id: existingTicket.id },
+      data: { conversationId: conversation.id },
+      include: {
+        assignedAgent: { select: { id: true, firstName: true, lastName: true } },
+      },
+    });
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId,
+      actorType: "HUMAN",
+      category: "TICKET",
+      action: AUDIT_ACTIONS.TICKET_CONVERSATION_LINKED,
+      entityType: "TICKET",
+      entityId: existingTicket.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { conversationId: existingTicket.conversationId || null },
+      newValue: { conversationId: conversation.id },
+      details: {
+        reference: existingTicket.reference,
+        conversationId: conversation.id,
+      },
+    });
+    invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+    return updated;
+  }
+
+  if (!payload.title || !String(payload.title).trim()) {
+    const error = new Error("Le titre du ticket est obligatoire.");
+    error.status = 400;
+    throw error;
+  }
+
+  return createTicket(
+    workspaceId,
+    userId,
+    {
+      title: String(payload.title).trim(),
+      description: payload.description,
+      category: payload.category || conversation.category || "Général",
+      priority: payload.priority || conversation.priority || "MEDIUM",
+      customerName: conversation.customerName,
+      customerPhone: conversation.customerPhone,
+      customerEmail: conversation.customerEmail,
+      conversationId: conversation.id,
+      assignedAgentId: payload.assignedAgentId,
+      autoAssign: payload.autoAssign,
+    },
+    userRole
+  );
+}
+
+/**
+ * Réattribue une conversation à un autre membre actif (ou à la file non attribuée si newAgentId = null)
+ * sans jamais modifier le responsable des tickets déjà liés.
+ */
+export async function reassignConversation(
+  workspaceId,
+  conversationId,
+  actingUserId,
+  userRole,
+  { newAgentId = null, reason = "" }
+) {
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    actingUserId,
+    userRole,
+    { requireContribute: false }
+  );
+
+  if (!hasPermission(effectiveRole, PERMISSIONS.CONVERSATIONS_REASSIGN)) {
+    const error = new Error("Seul un responsable autorisé (OWNER, ADMIN ou MANAGER) peut réattribuer une conversation.");
+    error.status = 403;
+    throw error;
+  }
+
+  let targetMember = null;
+  if (newAgentId) {
+    targetMember = await prisma.membership.findUnique({
+      where: { userId_workspaceId: { userId: newAgentId, workspaceId } },
+      include: {
+        user: { select: { id: true, firstName: true, lastName: true, email: true } },
+      },
+    });
+    if (!targetMember) {
+      const error = new Error("Le collaborateur cible n'appartient pas à cette entreprise.");
+      error.status = 400;
+      throw error;
+    }
+    if (targetMember.status !== "ACTIVE") {
+      const error = new Error("Impossible d'attribuer la conversation à un collaborateur suspendu ou archivé.");
+      error.status = 400;
+      throw error;
+    }
+  }
+
+  const previousAgentId = conversation.assignedAgentId || null;
+  const cleanTargetId = newAgentId || null;
+
+  const [actingUser, updated] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: actingUserId },
+      select: { firstName: true, lastName: true },
+    }),
+    runWithWorkspaceAssignmentLock(workspaceId, null, async (tx) => {
+      const upd = await tx.conversation.update({
+        where: { id: conversation.id },
+        data: { assignedAgentId: cleanTargetId },
+        include: {
+          assignedAgent: {
+            select: { id: true, firstName: true, lastName: true, email: true },
+          },
+        },
+      });
+
+      if (cleanTargetId) {
+        await tx.agentProfile.updateMany({
+          where: { workspaceId, userId: cleanTargetId },
+          data: { lastAssignedAt: new Date() },
+        });
+      }
+
+      await tx.conversationAssignment.create({
+        data: {
+          conversationId: conversation.id,
+          previousAgentId,
+          newAgentId: cleanTargetId,
+          assignedById: actingUserId,
+          reason: reason?.trim() || (cleanTargetId ? "Réattribution manuelle" : "Remise en file d'attente"),
+        },
+      });
+
+      await recordWorkspaceActivitySafe(tx, {
+        workspaceId,
+        userId: actingUserId,
+        actorType: "HUMAN",
+        category: "CONVERSATION",
+        action: AUDIT_ACTIONS.CONVERSATION_REASSIGNED,
+        entityType: "CONVERSATION",
+        entityId: conversation.id,
+        severity: "INFO",
+        retentionClass: "OPERATIONAL",
+        source: "WEB_APP",
+        previousValue: { assignedAgentId: previousAgentId },
+        newValue: { assignedAgentId: cleanTargetId },
+        details: {
+          customerName: conversation.customerName,
+          reason: reason?.trim() || null,
+        },
+        triggerRelay: false,
+      });
+
+      return upd;
+    }),
+  ]);
+
+  triggerAuditRelayAsync(workspaceId);
+
+  const actorName = actingUser ? `${actingUser.firstName} ${actingUser.lastName}`.trim() : "Superviseur";
+  const newAgentName = updated.assignedAgent
+    ? `${updated.assignedAgent.firstName} ${updated.assignedAgent.lastName}`.trim()
+    : null;
+
+  publishPulseEventSafe(workspaceId, {
+    type: cleanTargetId ? PULSE_EVENT_TYPES.CONVERSATION_REASSIGNED : PULSE_EVENT_TYPES.CONVERSATION_UNASSIGNED,
+    conversationId: conversation.id,
+    customerName: conversation.customerName,
+    category: conversation.category,
+    status: updated.status,
+    previousAgentId,
+    assignedAgentId: cleanTargetId,
+    assignedAgentName: newAgentName,
+    assignedById: actingUserId,
+    reason: reason?.trim() || null,
+  });
+
+  if (cleanTargetId && cleanTargetId !== actingUserId) {
+    notifyConversationEvent(workspaceId, {
+      eventType: NOTIFICATION_TYPES.CONVERSATION_REASSIGNED,
+      conversation: updated,
+      actorUserId: actingUserId,
+      actorName,
+      targetUserIds: [cleanTargetId],
+      reason: reason?.trim() || null,
+      assignedAgentName: newAgentName,
+    }).catch(() => {});
+
+    dispatchConversationCollaborationAlertJob({
+      workspaceId,
+      conversationId: conversation.id,
+      eventType: "CONVERSATION_REASSIGNED",
+      targetUserIds: [cleanTargetId],
+      actorName,
+      customerName: conversation.customerName,
+      reason: reason?.trim() || "",
+    }).catch(() => {});
+  } else if (!cleanTargetId) {
+    notifyConversationEvent(workspaceId, {
+      eventType: NOTIFICATION_TYPES.CONVERSATION_UNASSIGNED,
+      conversation: updated,
+      actorUserId: actingUserId,
+      actorName,
+      reason: reason?.trim() || null,
+    }).catch(() => {});
+  }
+
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+  return updated;
+}
+
+export async function getConversationAssignments(workspaceId, conversationId, userId, userRole) {
+  await authorizeConversationAccess(workspaceId, conversationId, userId, userRole, { requireContribute: false });
+  return prisma.conversationAssignment.findMany({
+    where: { conversationId },
+    include: {
+      previousAgent: { select: { id: true, firstName: true, lastName: true, email: true } },
+      newAgent: { select: { id: true, firstName: true, lastName: true, email: true } },
+      assignedBy: { select: { id: true, firstName: true, lastName: true, email: true } },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+export async function listConversationShares(workspaceId, conversationId, userId, userRole) {
+  await authorizeConversationAccess(workspaceId, conversationId, userId, userRole, { requireContribute: false });
+  const now = new Date();
+  return prisma.conversationShare.findMany({
+    where: {
+      conversationId,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
+    include: {
+      agent: { select: { id: true, firstName: true, lastName: true, email: true } },
+      sharedBy: { select: { id: true, firstName: true, lastName: true } },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+}
+
+/**
+ * Partage explicitement une conversation (READ_ONLY ou CONTRIBUTE) sans modifier assignedAgentId.
+ */
+export async function shareConversation(
+  workspaceId,
+  conversationId,
+  actingUserId,
+  userRole,
+  { targetAgentId, accessLevel = "READ_ONLY", expiresAt = null }
+) {
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    actingUserId,
+    userRole,
+    { requireContribute: false }
+  );
+
+  const isSupervisorOrAbove = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(effectiveRole);
+  const isOwnerAgent = conversation.assignedAgentId === actingUserId;
+  if (!isSupervisorOrAbove && !isOwnerAgent) {
+    const error = new Error("Seul le responsable de la conversation ou un superviseur peut la partager.");
+    error.status = 403;
+    throw error;
+  }
+
+  if (!["READ_ONLY", "CONTRIBUTE"].includes(accessLevel)) {
+    const error = new Error("Niveau d'accès invalide (READ_ONLY ou CONTRIBUTE attendu).");
+    error.status = 400;
+    throw error;
+  }
+
+  const targetMembership = await prisma.membership.findUnique({
+    where: { userId_workspaceId: { userId: targetAgentId, workspaceId } },
+    include: { user: { select: { id: true, firstName: true, lastName: true, email: true } } },
+  });
+  if (!targetMembership || targetMembership.status !== "ACTIVE") {
+    const error = new Error("Impossible de partager avec un collaborateur absent, suspendu ou archivé.");
+    error.status = 400;
+    throw error;
+  }
+
+  const share = await prisma.conversationShare.upsert({
+    where: { conversationId_agentId: { conversationId: conversation.id, agentId: targetAgentId } },
+    create: {
+      conversationId: conversation.id,
+      agentId: targetAgentId,
+      sharedById: actingUserId,
+      accessLevel,
+      expiresAt: expiresAt ? new Date(expiresAt) : null,
+    },
+    update: {
+      accessLevel,
+      sharedById: actingUserId,
+      expiresAt: expiresAt ? new Date(expiresAt) : null,
+    },
+    include: {
+      agent: { select: { id: true, firstName: true, lastName: true, email: true } },
+      sharedBy: { select: { id: true, firstName: true, lastName: true } },
+    },
+  });
+
+  publishPulseEventSafe(workspaceId, {
+    type: PULSE_EVENT_TYPES.CONVERSATION_SHARED,
+    conversationId: conversation.id,
+    customerName: conversation.customerName,
+    assignedAgentId: conversation.assignedAgentId,
+    targetAgentId,
+    accessLevel,
+  });
+
+  await recordWorkspaceActivitySafe(prisma, {
+    workspaceId,
+    userId: actingUserId,
+    actorType: "HUMAN",
+    category: "CONVERSATION",
+    action: AUDIT_ACTIONS.CONVERSATION_SHARED,
+    entityType: "CONVERSATION",
+    entityId: conversation.id,
+    severity: "INFO",
+    retentionClass: "OPERATIONAL",
+    source: "WEB_APP",
+    newValue: { targetAgentId, accessLevel, expiresAt: expiresAt || null },
+    details: {
+      customerName: conversation.customerName,
+      targetAgentName: `${targetMembership.user.firstName} ${targetMembership.user.lastName}`.trim(),
+    },
+  });
+
+  if (targetAgentId !== actingUserId) {
+    const actorName = share.sharedBy ? `${share.sharedBy.firstName} ${share.sharedBy.lastName}`.trim() : "Un collègue";
+    notifyConversationEvent(workspaceId, {
+      eventType: NOTIFICATION_TYPES.CONVERSATION_SHARED,
+      conversation,
+      actorUserId: actingUserId,
+      actorName,
+      targetUserIds: [targetAgentId],
+      accessLevel,
+    }).catch(() => {});
+
+    dispatchConversationCollaborationAlertJob({
+      workspaceId,
+      conversationId: conversation.id,
+      eventType: "CONVERSATION_SHARED",
+      targetUserIds: [targetAgentId],
+      actorName,
+      customerName: conversation.customerName,
+      reason: accessLevel === "CONTRIBUTE" ? "Accès en contribution accordé" : "Accès en lecture seule accordé",
+    }).catch(() => {});
+  }
+
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+  return share;
+}
+
+export async function revokeConversationShare(workspaceId, conversationId, actingUserId, userRole, targetAgentId) {
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    actingUserId,
+    userRole,
+    { requireContribute: false }
+  );
+
+  const isSupervisorOrAbove = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(effectiveRole);
+  const isOwnerAgent = conversation.assignedAgentId === actingUserId;
+  if (!isSupervisorOrAbove && !isOwnerAgent && targetAgentId !== actingUserId) {
+    const error = new Error("Permissions insuffisantes pour révoquer ce partage.");
+    error.status = 403;
+    throw error;
+  }
+
+  const delRes = await prisma.conversationShare.deleteMany({
+    where: { conversationId: conversation.id, agentId: targetAgentId },
+  });
+
+  if (delRes.count > 0) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId: actingUserId,
+      actorType: "HUMAN",
+      category: "CONVERSATION",
+      action: AUDIT_ACTIONS.CONVERSATION_SHARE_REVOKED,
+      entityType: "CONVERSATION",
+      entityId: conversation.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { targetAgentId },
+      details: { customerName: conversation.customerName, targetAgentId },
+    });
+
+    if (targetAgentId && targetAgentId !== actingUserId) {
+      const actor = await prisma.user.findUnique({
+        where: { id: actingUserId },
+        select: { firstName: true, lastName: true },
+      }).catch(() => null);
+      const actorName = actor ? `${actor.firstName} ${actor.lastName}`.trim() : "Un superviseur";
+      notifyConversationEvent(workspaceId, {
+        eventType: NOTIFICATION_TYPES.CONVERSATION_SHARE_REVOKED,
+        conversation,
+        actorUserId: actingUserId,
+        actorName,
+        targetUserIds: [targetAgentId],
+      }).catch(() => {});
+    }
+  }
+
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+  return { revoked: true };
+}
+
+/**
+ * Demande d'assistance / escalade sans modifier le responsable principal.
+ */
+export async function requestConversationAssistance(
+  workspaceId,
+  conversationId,
+  actingUserId,
+  userRole,
+  { message = "" } = {}
+) {
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    actingUserId,
+    userRole,
+    { requireContribute: true }
+  );
+
+  const requester = await prisma.user.findUnique({
+    where: { id: actingUserId },
+    select: { firstName: true, lastName: true },
+  });
+  const requesterName = requester ? `${requester.firstName} ${requester.lastName}`.trim() : "Conseiller";
+  const noteContent = message?.trim()
+    ? `[Demande d'assistance] ${message.trim()}`
+    : "[Demande d'assistance] Intervention demandée auprès de la supervision.";
+
+  const note = await prisma.conversationMessage.create({
+    data: {
+      conversationId: conversation.id,
+      senderId: actingUserId,
+      senderType: "INTERNAL_NOTE",
+      senderName: requesterName,
+      content: noteContent,
+      isInternalNote: true,
+    },
+  });
+
+  publishPulseEventSafe(workspaceId, {
+    type: PULSE_EVENT_TYPES.HELP_REQUESTED,
+    conversationId: conversation.id,
+    messageId: note.id,
+    customerName: conversation.customerName,
+    assignedAgentId: conversation.assignedAgentId,
+    requestedById: actingUserId,
+    requestedByName: requesterName,
+    contentPreview: noteContent,
+  });
+
+  notifyConversationEvent(workspaceId, {
+    eventType: NOTIFICATION_TYPES.CONVERSATION_HELP_REQUESTED,
+    conversation,
+    actorUserId: actingUserId,
+    actorName: requesterName,
+    preview: message?.trim() || "Intervention demandée auprès de la supervision.",
+    messageId: note.id,
+  }).catch(() => {});
+
+  await recordWorkspaceActivitySafe(prisma, {
+    workspaceId,
+    userId: actingUserId,
+    actorType: "HUMAN",
+    category: "CONVERSATION",
+    action: AUDIT_ACTIONS.CONVERSATION_HELP_REQUESTED,
+    entityType: "CONVERSATION",
+    entityId: conversation.id,
+    severity: "WARNING",
+    retentionClass: "OPERATIONAL",
+    source: "WEB_APP",
+    details: {
+      customerName: conversation.customerName,
+      assignedAgentId: conversation.assignedAgentId || null,
+      requestedByName: requesterName,
+    },
+  });
+
+  const supervisors = await prisma.membership.findMany({
+    where: {
+      workspaceId,
+      status: "ACTIVE",
+      role: { in: [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER] },
+      userId: { not: actingUserId },
+    },
+    select: { userId: true },
+    take: 15,
+  });
+
+  if (supervisors.length > 0) {
+    dispatchConversationCollaborationAlertJob({
+      workspaceId,
+      conversationId: conversation.id,
+      eventType: "HELP_REQUESTED",
+      targetUserIds: supervisors.map((s) => s.userId),
+      actorName: requesterName,
+      customerName: conversation.customerName,
+      reason: message?.trim() || "Intervention demandée",
+    }).catch(() => {});
+  }
+
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+  return { note, conversationId: conversation.id, assignedAgentId: conversation.assignedAgentId };
+}
+
+/**
+ * Met à jour le statut d'une conversation (ACTIVE, WAITING_CUSTOMER, RESOLVED, CLOSED).
+ * Lorsqu'une conversation est clôturée/résolue, déclenche le rééquilibrage de la file d'attente.
+ */
+export async function updateConversationStatus(workspaceId, conversationId, actingUserId, userRole, status) {
+  if (!["ACTIVE", "WAITING_CUSTOMER", "RESOLVED", "CLOSED"].includes(status)) {
+    const error = new Error("Statut de conversation invalide.");
+    error.status = 400;
+    throw error;
+  }
+
+  const { conversation, effectiveRole } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    actingUserId,
+    userRole,
+    { requireContribute: true }
+  );
+
+  const updated = await prisma.conversation.update({
+    where: { id: conversation.id },
+    data: { status },
+  });
+
+  if (status !== conversation.status) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId: actingUserId,
+      actorType: "HUMAN",
+      category: "CONVERSATION",
+      action: AUDIT_ACTIONS.CONVERSATION_STATUS_CHANGED,
+      entityType: "CONVERSATION",
+      entityId: conversation.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { status: conversation.status },
+      newValue: { status },
+      details: { customerName: conversation.customerName },
+    });
+  }
+
+  publishPulseEventSafe(workspaceId, {
+    type: PULSE_EVENT_TYPES.CONVERSATION_UPDATED,
+    conversationId: updated.id,
+    customerName: updated.customerName,
+    status: updated.status,
+    assignedAgentId: updated.assignedAgentId,
+  });
+
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+
+  if (["RESOLVED", "CLOSED"].includes(status) && !["RESOLVED", "CLOSED"].includes(conversation.status)) {
+    triggerWorkspaceQueueRebalance(workspaceId).catch(() => {});
+  }
+
+  return updated;
+}
+
 /**
  * Update Agent Profile (advisor-only availability, capacity, notifications, phone)
  */
 export async function updateAgentProfile(workspaceId, userId, profileData = {}) {
-  const { availability, presence, maxCapacity, phone, title, notificationEmail, notificationApp } = profileData;
+  const { availability, presence, maxCapacity, autoAssignmentEnabled, phone, title, notificationEmail, notificationApp } = profileData;
 
   if (presence !== undefined) {
     const err = new Error("La présence est détectée automatiquement par Zalisk et ne peut pas être modifiée manuellement.");
+    err.status = 403;
+    throw err;
+  }
+
+  const membership = await prisma.membership.findUnique({
+    where: { userId_workspaceId: { userId, workspaceId } },
+    select: { status: true, role: true },
+  });
+
+  if (!membership || membership.status !== "ACTIVE") {
+    const err = new Error("Adhésion inactive ou introuvable sur cet espace de travail.");
+    err.status = 403;
+    throw err;
+  }
+
+  const role = membership.role || ROLES.AGENT;
+
+  if (autoAssignmentEnabled !== undefined && ![ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(role)) {
+    const err = new Error("Seul un responsable autorisé peut modifier la participation à l'attribution automatique.");
     err.status = 403;
     throw err;
   }
@@ -1290,6 +2745,9 @@ export async function updateAgentProfile(workspaceId, userId, profileData = {}) 
     }
     data.maxCapacity = Math.round(parsedCap);
   }
+  if (typeof autoAssignmentEnabled === "boolean") {
+    data.autoAssignmentEnabled = autoAssignmentEnabled;
+  }
   if (typeof phone === "string") {
     data.phone = phone.trim();
   }
@@ -1303,6 +2761,11 @@ export async function updateAgentProfile(workspaceId, userId, profileData = {}) 
     data.notificationApp = notificationApp;
   }
 
+  const existingProfile = await prisma.agentProfile.findUnique({
+    where: { workspaceId_userId: { workspaceId, userId } },
+    select: { availability: true, maxCapacity: true, autoAssignmentEnabled: true },
+  });
+
   const updated = await prisma.agentProfile.upsert({
     where: {
       workspaceId_userId: { workspaceId, userId },
@@ -1310,6 +2773,9 @@ export async function updateAgentProfile(workspaceId, userId, profileData = {}) 
     create: {
       workspaceId,
       userId,
+      availability: "AVAILABLE",
+      maxCapacity: 10,
+      autoAssignmentEnabled: getDefaultAutoAssignmentForRole(role),
       ...data,
     },
     update: data,
@@ -1329,15 +2795,71 @@ export async function updateAgentProfile(workspaceId, userId, profileData = {}) 
     },
   });
 
+  if (data.availability !== undefined && existingProfile?.availability !== updated.availability) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId,
+      actorType: "HUMAN",
+      category: "PRESENCE",
+      action: AUDIT_ACTIONS.AGENT_AVAILABILITY_CHANGED,
+      entityType: "AGENT_PROFILE",
+      entityId: updated.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { availability: existingProfile?.availability || "AVAILABLE" },
+      newValue: { availability: updated.availability },
+    });
+  }
+  if (data.maxCapacity !== undefined && existingProfile?.maxCapacity !== updated.maxCapacity) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId,
+      actorType: "HUMAN",
+      category: "TEAM",
+      action: AUDIT_ACTIONS.AGENT_CAPACITY_CHANGED,
+      entityType: "AGENT_PROFILE",
+      entityId: updated.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { maxCapacity: existingProfile?.maxCapacity ?? 10 },
+      newValue: { maxCapacity: updated.maxCapacity },
+      details: { targetUserId: userId },
+    });
+  }
+  if (
+    typeof data.autoAssignmentEnabled === "boolean" &&
+    existingProfile?.autoAssignmentEnabled !== updated.autoAssignmentEnabled
+  ) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId,
+      actorType: "HUMAN",
+      category: "TEAM",
+      action: AUDIT_ACTIONS.AGENT_AUTO_ASSIGN_TOGGLED,
+      entityType: "AGENT_PROFILE",
+      entityId: updated.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { autoAssignmentEnabled: existingProfile?.autoAssignmentEnabled ?? getDefaultAutoAssignmentForRole(role) },
+      newValue: { autoAssignmentEnabled: updated.autoAssignmentEnabled },
+      details: { targetUserId: userId },
+    });
+  }
+
   await cacheService.del(`workspace:${workspaceId}:agents`).catch(() => {});
 
-  const [presenceInfo, membership] = await Promise.all([
-    getUserPresence({ workspaceId, userId }),
-    prisma.membership.findUnique({
-      where: { userId_workspaceId: { userId, workspaceId } },
-      select: { status: true, role: true },
-    }),
-  ]);
+  if (
+    data.availability === "AVAILABLE" ||
+    data.autoAssignmentEnabled === true ||
+    typeof data.maxCapacity === "number"
+  ) {
+    triggerWorkspaceQueueRebalance(workspaceId).catch(() => {});
+  }
+
+  const presenceInfo = await getUserPresence({ workspaceId, userId });
 
   return {
     ...updated,
@@ -1345,7 +2867,7 @@ export async function updateAgentProfile(workspaceId, userId, profileData = {}) 
     availability: normalizeAvailability(updated.availability),
     presence: presenceInfo.state,
     presenceInfo,
-    accountStatus: membership?.status || "ACTIVE",
-    role: membership?.role || "AGENT",
+    accountStatus: membership.status,
+    role,
   };
 }

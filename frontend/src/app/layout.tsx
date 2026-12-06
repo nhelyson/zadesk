@@ -31,14 +31,14 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Zadesk — Le Service Après-Vente pensé pour les entreprises",
-  description: "Zadesk aide les entreprises à organiser, automatiser et améliorer leur service client grâce à l'IA et une messagerie SAV intégrée.",
-  applicationName: "Zadesk",
+  title: "Zalisk — Le Service Après-Vente pensé pour les entreprises",
+  description: "Zalisk aide les entreprises à organiser, automatiser et améliorer leur service client grâce à l'IA et une messagerie SAV intégrée.",
+  applicationName: "Zalisk",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "Zadesk",
+    title: "Zalisk",
   },
   formatDetection: {
     telephone: false,

@@ -1,6 +1,6 @@
 {
-  "name": "Zadesk — Plateforme SAV & Support Client",
-  "short_name": "Zadesk",
+  "name": "Zalisk — Plateforme SAV & Support Client",
+  "short_name": "Zalisk",
   "description": "Plateforme SaaS SAV et gestion de la relation client multicanale pour les entreprises.",
   "id": "/?source=pwa",
   "start_url": "/?source=pwa",
@@ -52,7 +52,7 @@
     {
       "name": "Connexion",
       "short_name": "Connexion",
-      "description": "Accéder à votre espace Zadesk",
+      "description": "Accéder à votre espace Zalisk",
       "url": "/login",
       "icons": [
         {
@@ -64,7 +64,7 @@
     {
       "name": "Créer mon SAV",
       "short_name": "Inscription",
-      "description": "Créer un compte Zadesk",
+      "description": "Créer un compte Zalisk",
       "url": "/register",
       "icons": [
         {

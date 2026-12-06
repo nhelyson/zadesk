@@ -1,6 +1,12 @@
 import crypto from "crypto";
 import { prisma } from "../lib/prisma.js";
 import { ROLES } from "../config/constants.js";
+import { getDefaultAutoAssignmentForRole, hasWorkspacePermission, PERMISSIONS } from "../security/permissions.js";
+import {
+  recordWorkspaceActivitySafe,
+  triggerAuditRelayAsync,
+  AUDIT_ACTIONS,
+} from "./activityAuditService.js";
 import { cacheService } from "../cache/cacheService.js";
 import { normalizeCompanyName, normalizeCountryName } from "../utils/validation.js";
 import { dispatchInvitationEmailJob, NOTIFICATION_JOB_TYPES } from "../jobs/notificationJobs.js";
@@ -10,6 +16,7 @@ import { logger } from "../utils/logger.js";
 import { listEstablishments } from "./establishmentService.js";
 import {
   getWorkspacePresenceMap,
+  clearUserPresence,
   normalizeAvailability,
   PRESENCE_STATES,
 } from "./presenceService.js";
@@ -52,12 +59,17 @@ export async function listUserWorkspaces(userId) {
         },
       });
 
-      // Return user workspaces with roles
+      // Return user workspaces with roles and effective delegated permissions
       return memberships.map((m) => ({
         id: m.workspace.id,
         name: m.workspace.name,
         slug: m.workspace.slug,
         role: m.role,
+        delegatedPermissions: Array.isArray(m.delegatedPermissions) ? m.delegatedPermissions : [],
+        effectivePermissions: {
+          canViewTeamActivity: hasWorkspacePermission(m, PERMISSIONS.VIEW_TEAM_ACTIVITY),
+          canDelegateTeamActivity: m.role === ROLES.OWNER && m.status === "ACTIVE",
+        },
         createdAt: m.workspace.createdAt,
       }));
     },
@@ -202,7 +214,7 @@ export async function createWorkspaceForUser(userId, data = {}) {
       },
     });
 
-    // Create default AgentProfile for the creator (no simulated availability, standard capacity)
+    // Create default AgentProfile for the creator (OWNER starts opted-out from auto-assignment)
     await tx.agentProfile.upsert({
       where: {
         workspaceId_userId: {
@@ -214,9 +226,10 @@ export async function createWorkspaceForUser(userId, data = {}) {
       create: {
         userId,
         workspaceId: workspace.id,
-        availability: "OFFLINE",
+        availability: "AVAILABLE",
         maxCapacity: 10,
-        title: "Responsable",
+        autoAssignmentEnabled: getDefaultAutoAssignmentForRole(ROLES.OWNER),
+        title: "Propriétaire",
       },
     });
 
@@ -348,7 +361,7 @@ export async function createWorkspaceForUser(userId, data = {}) {
 /**
  * Update an existing workspace
  */
-export async function updateWorkspace(workspaceId, userId, updateData) {
+export async function updateWorkspace(workspaceId, userId, updateData, auditContext = {}) {
   // Check authorization (OWNER or ADMIN)
   const membership = await prisma.membership.findFirst({
     where: {
@@ -412,16 +425,80 @@ export async function updateWorkspace(workspaceId, userId, updateData) {
       : supportCategories;
   }
 
-  // Get current workspace slug before update to ensure old cache keys are invalidated if slug changes
+  // Get current workspace fields before update to compute non-binary diff & invalidate caches
   const existing = await prisma.workspace.findUnique({
     where: { id: workspaceId },
-    select: { slug: true },
+    select: {
+      slug: true,
+      name: true,
+      category: true,
+      website: true,
+      supportPhone: true,
+      supportEmail: true,
+      supportWhatsApp: true,
+      address: true,
+      city: true,
+      country: true,
+      openingHours: true,
+      isPublic: true,
+      brandColor: true,
+    },
   });
 
   const updated = await prisma.workspace.update({
     where: { id: workspaceId },
     data: dataToUpdate,
   });
+
+  if (existing) {
+    const prevDiff = {};
+    const nextDiff = {};
+    const trackedFields = [
+      "name",
+      "slug",
+      "category",
+      "website",
+      "supportPhone",
+      "supportEmail",
+      "supportWhatsApp",
+      "address",
+      "city",
+      "country",
+      "openingHours",
+      "isPublic",
+      "brandColor",
+    ];
+    for (const f of trackedFields) {
+      if (dataToUpdate[f] !== undefined && existing[f] !== updated[f]) {
+        prevDiff[f] = existing[f];
+        nextDiff[f] = updated[f];
+      }
+    }
+    const updatedKeys = Object.keys(dataToUpdate).filter((k) => k !== "normalizedName");
+    if (Object.keys(nextDiff).length > 0 || updatedKeys.length > 0) {
+      await recordWorkspaceActivitySafe(prisma, {
+        workspaceId,
+        userId,
+        actorType: "HUMAN",
+        category: "SETTINGS",
+        action: AUDIT_ACTIONS.WORKSPACE_SETTINGS_UPDATED,
+        entityType: "WORKSPACE",
+        entityId: workspaceId,
+        severity: "WARNING",
+        retentionClass: "SENSITIVE",
+        source: "WEB_APP",
+        previousValue: Object.keys(prevDiff).length > 0 ? prevDiff : null,
+        newValue: Object.keys(nextDiff).length > 0 ? nextDiff : null,
+        details: {
+          updatedFields: updatedKeys,
+          logoUpdated: logoUrl !== undefined,
+          coverUpdated: coverUrl !== undefined,
+        },
+        ipAddress: auditContext?.ipAddress || null,
+        userAgent: auditContext?.userAgent || null,
+      });
+    }
+  }
 
   // Invalidate caches with strictly normalized keys matching public query routes
   await cacheService.del(`workspace:${workspaceId}`);
@@ -873,11 +950,20 @@ export async function getWorkspaceAgents(workspaceId) {
         },
       });
 
-      // 3. Compute real-time active tickets and resolved today
+      // 3. Compute real-time open conversations, active tickets, and resolved tickets today (strictly decoupled)
       const startOfDay = new Date();
       startOfDay.setHours(0, 0, 0, 0);
 
-      const [activeTicketsByAgent, resolvedTodayByAgent] = await Promise.all([
+      const [openConversationsByAgent, activeTicketsByAgent, resolvedTodayByAgent] = await Promise.all([
+        prisma.conversation.groupBy({
+          by: ["assignedAgentId"],
+          where: {
+            workspaceId,
+            assignedAgentId: { in: userIds },
+            status: { in: ["ACTIVE", "WAITING_CUSTOMER"] },
+          },
+          _count: { id: true },
+        }),
         prisma.ticket.groupBy({
           by: ["assignedAgentId"],
           where: {
@@ -899,10 +985,11 @@ export async function getWorkspaceAgents(workspaceId) {
         }),
       ]);
 
-      const activeMap = new Map(activeTicketsByAgent.map((t) => [t.assignedAgentId, t._count.id]));
+      const activeConvsMap = new Map(openConversationsByAgent.map((c) => [c.assignedAgentId, c._count.id]));
+      const activeTicketsMap = new Map(activeTicketsByAgent.map((t) => [t.assignedAgentId, t._count.id]));
       const resolvedMap = new Map(resolvedTodayByAgent.map((t) => [t.assignedAgentId, t._count.id]));
 
-      // 4. Map and auto-create missing profiles (availability separate from presence)
+      // 4. Map and auto-create missing profiles (availability separate from presence, role-based auto-assignment opt-in)
       const agents = await Promise.all(
         members.map(async (m) => {
           let profile = profiles.find((p) => p.userId === m.userId);
@@ -914,11 +1001,13 @@ export async function getWorkspaceAgents(workspaceId) {
                 userId: m.userId,
                 availability: "AVAILABLE",
                 maxCapacity: 10,
-                autoAssignmentEnabled: true,
+                autoAssignmentEnabled: getDefaultAutoAssignmentForRole(m.role),
                 title:
-                  m.role === "MANAGER"
+                  m.role === "OWNER"
+                    ? "Propriétaire"
+                    : m.role === "MANAGER"
                     ? "Superviseur SAV"
-                    : m.role === "ADMIN" || m.role === "OWNER"
+                    : m.role === "ADMIN"
                     ? "Responsable SAV"
                     : "Conseiller SAV",
               },
@@ -931,13 +1020,15 @@ export async function getWorkspaceAgents(workspaceId) {
             });
           }
 
-          const activeChats = activeMap.get(m.userId) || 0;
+          const activeConversations = activeConvsMap.get(m.userId) || 0;
+          const activeTickets = activeTicketsMap.get(m.userId) || 0;
           const resolvedToday = resolvedMap.get(m.userId) || 0;
           const activeSkillLinks = (profile.skills || []).filter(
             (s) => s.skill && s.skill.isActive !== false
           );
           const skillNames = activeSkillLinks.map((s) => s.skill.name);
           const normalizedAvailability = normalizeAvailability(profile.availability);
+          const defaultAutoAssign = getDefaultAutoAssignmentForRole(m.role);
 
           return {
             id: m.user.id,
@@ -958,7 +1049,11 @@ export async function getWorkspaceAgents(workspaceId) {
             availability: normalizedAvailability, // AVAILABLE, BUSY, DND
             status: normalizedAvailability, // Legacy alias kept strictly as availability
             maxCapacity: profile.maxCapacity || 10,
-            autoAssignmentEnabled: profile.autoAssignmentEnabled !== false,
+            autoAssignmentEnabled:
+              typeof profile.autoAssignmentEnabled === "boolean"
+                ? profile.autoAssignmentEnabled
+                : defaultAutoAssign,
+            lastAssignedAt: profile.lastAssignedAt || null,
             specialties: skillNames, // Empty array when company configures no skills
             skills: activeSkillLinks.map((s) => ({
               id: s.skill.id,
@@ -967,7 +1062,9 @@ export async function getWorkspaceAgents(workspaceId) {
               isActive: s.skill.isActive,
               validatedAt: s.validatedAt,
             })),
-            activeChats,
+            activeConversations,
+            activeTickets,
+            activeChats: activeConversations,
             resolvedToday,
             joinedAt: m.createdAt,
           };
@@ -1349,8 +1446,26 @@ export async function createWorkspaceInvitation(workspaceId, invitedById, { emai
       jobId: deterministicJobId,
     });
 
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: invitedById,
+      actorType: "HUMAN",
+      category: "TEAM",
+      action: AUDIT_ACTIONS.TEAM_INVITATION_CREATED,
+      entityType: "WORKSPACE_INVITATION",
+      entityId: inv.id,
+      severity: "INFO",
+      retentionClass: "SENSITIVE",
+      source: "WEB_APP",
+      newValue: { role: inv.role, isRefresh: Boolean(existingPending) },
+      details: { role: inv.role, isRefresh: Boolean(existingPending) },
+      triggerRelay: false,
+    });
+
     return inv;
   });
+
+  triggerAuditRelayAsync(workspaceId);
 
   // Asynchronously dispatch invitation through Outbox
   dispatchOutboxEvents().catch((e) => logger.warn(`[OutboxDispatcher] Déclenchement automatique différé: ${e.message}`));
@@ -1498,7 +1613,23 @@ export async function acceptWorkspaceInvitation(token, userId) {
       data: { acceptedAt: new Date() },
     });
 
-    // If role is SAV-related, ensure AgentProfile is initialized
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId: inv.workspaceId,
+      userId,
+      actorType: "HUMAN",
+      category: "TEAM",
+      action: AUDIT_ACTIONS.TEAM_INVITATION_ACCEPTED,
+      entityType: "WORKSPACE_INVITATION",
+      entityId: inv.id,
+      severity: "INFO",
+      retentionClass: "SENSITIVE",
+      source: "WEB_APP",
+      newValue: { role: inv.role, membershipStatus: "ACTIVE" },
+      details: { role: inv.role },
+      triggerRelay: false,
+    });
+
+    // If role is SAV-related, ensure AgentProfile is initialized with role-aware opt-in default
     if (["AGENT", "MANAGER", "ADMIN"].includes(inv.role)) {
       await tx.agentProfile.upsert({
         where: {
@@ -1512,7 +1643,7 @@ export async function acceptWorkspaceInvitation(token, userId) {
           userId,
           availability: "AVAILABLE",
           maxCapacity: 10,
-          autoAssignmentEnabled: true,
+          autoAssignmentEnabled: getDefaultAutoAssignmentForRole(inv.role),
           title:
             inv.role === "MANAGER"
               ? "Superviseur SAV"
@@ -1528,6 +1659,7 @@ export async function acceptWorkspaceInvitation(token, userId) {
   });
 
   // Invalidate cache
+  triggerAuditRelayAsync(invitation.workspaceId);
   await cacheService.del(`user:${userId}:workspaces`);
   await cacheService.del(`workspace:${invitation.workspaceId}:agents`);
   await cacheService.del(`workspace:${invitation.workspaceId}:team`);
@@ -1585,8 +1717,8 @@ export async function listWorkspaceInvitations(workspaceId) {
 /**
  * Cancel / Revoke a pending invitation
  */
-export async function cancelWorkspaceInvitation(workspaceId, invitationId) {
-  return await prisma.$transaction(async (tx) => {
+export async function cancelWorkspaceInvitation(workspaceId, invitationId, actingUserId = null) {
+  const res = await prisma.$transaction(async (tx) => {
     // Uniform lock order: Lock workspace row FIRST
     await tx.$queryRaw`SELECT id FROM "workspaces" WHERE id = ${workspaceId} FOR UPDATE`;
 
@@ -1614,8 +1746,26 @@ export async function cancelWorkspaceInvitation(workspaceId, invitationId) {
       data: { revokedAt: new Date() },
     });
 
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: actingUserId || null,
+      actorType: actingUserId ? "HUMAN" : "SYSTEM",
+      category: "TEAM",
+      action: AUDIT_ACTIONS.TEAM_INVITATION_REVOKED,
+      entityType: "WORKSPACE_INVITATION",
+      entityId: invitationId,
+      severity: "WARNING",
+      retentionClass: "SENSITIVE",
+      source: "WEB_APP",
+      details: { role: invitation.role },
+      triggerRelay: false,
+    });
+
     return { success: true };
   });
+
+  triggerAuditRelayAsync(workspaceId);
+  return res;
 }
 
 /**
@@ -1639,7 +1789,7 @@ export async function getWorkspaceSkills(workspaceId, { includeInactive = false 
 /**
  * Create a new custom skill in a workspace
  */
-export async function createWorkspaceSkill(workspaceId, { name, description } = {}) {
+export async function createWorkspaceSkill(workspaceId, { name, description } = {}, actingUserId = null) {
   if (!name || !name.trim()) {
     const err = new Error("Le nom de la compétence est requis.");
     err.status = 400;
@@ -1672,6 +1822,20 @@ export async function createWorkspaceSkill(workspaceId, { name, description } = 
     },
   });
 
+  await recordWorkspaceActivitySafe(prisma, {
+    workspaceId,
+    userId: actingUserId,
+    actorType: actingUserId ? "HUMAN" : "SYSTEM",
+    category: "TEAM",
+    action: AUDIT_ACTIONS.SKILL_CREATED,
+    entityType: "SKILL",
+    entityId: skill.id,
+    severity: "INFO",
+    retentionClass: "OPERATIONAL",
+    source: "WEB_APP",
+    newValue: { name: skill.name, isActive: true },
+  });
+
   await cacheService.del(`workspace:${workspaceId}:agents`);
   return skill;
 }
@@ -1679,7 +1843,7 @@ export async function createWorkspaceSkill(workspaceId, { name, description } = 
 /**
  * Update or deactivate/reactivate a skill inside its owning workspace
  */
-export async function updateWorkspaceSkill(workspaceId, skillId, { name, description, isActive } = {}) {
+export async function updateWorkspaceSkill(workspaceId, skillId, { name, description, isActive } = {}, actingUserId = null) {
   const existing = await prisma.skill.findFirst({
     where: { id: skillId, workspaceId },
   });
@@ -1729,6 +1893,21 @@ export async function updateWorkspaceSkill(workspaceId, skillId, { name, descrip
     },
   });
 
+  await recordWorkspaceActivitySafe(prisma, {
+    workspaceId,
+    userId: actingUserId,
+    actorType: actingUserId ? "HUMAN" : "SYSTEM",
+    category: "TEAM",
+    action: AUDIT_ACTIONS.SKILL_UPDATED,
+    entityType: "SKILL",
+    entityId: skillId,
+    severity: "INFO",
+    retentionClass: "OPERATIONAL",
+    source: "WEB_APP",
+    previousValue: { name: existing.name, isActive: existing.isActive },
+    newValue: { name: updated.name, isActive: updated.isActive },
+  });
+
   await cacheService.del(`workspace:${workspaceId}:agents`);
   return updated;
 }
@@ -1775,7 +1954,7 @@ export async function assignAgentSkill(workspaceId, agentUserId, skillId, valida
         userId: agentUserId,
         availability: "AVAILABLE",
         maxCapacity: 10,
-        autoAssignmentEnabled: true,
+        autoAssignmentEnabled: getDefaultAutoAssignmentForRole(membership.role),
       },
     });
   }
@@ -1802,6 +1981,20 @@ export async function assignAgentSkill(workspaceId, agentUserId, skillId, valida
     },
   });
 
+  await recordWorkspaceActivitySafe(prisma, {
+    workspaceId,
+    userId: validatedById || null,
+    actorType: validatedById ? "HUMAN" : "SYSTEM",
+    category: "TEAM",
+    action: AUDIT_ACTIONS.SKILL_ASSIGNED,
+    entityType: "AGENT_PROFILE",
+    entityId: profile.id,
+    severity: "INFO",
+    retentionClass: "OPERATIONAL",
+    source: "WEB_APP",
+    newValue: { targetUserId: agentUserId, skillId, skillName: skill.name },
+  });
+
   await cacheService.del(`workspace:${workspaceId}:agents`);
   return agentSkill;
 }
@@ -1809,18 +2002,33 @@ export async function assignAgentSkill(workspaceId, agentUserId, skillId, valida
 /**
  * Remove a skill from an agent
  */
-export async function removeAgentSkill(workspaceId, agentUserId, skillId) {
+export async function removeAgentSkill(workspaceId, agentUserId, skillId, actingUserId = null) {
   const profile = await prisma.agentProfile.findUnique({
     where: { workspaceId_userId: { workspaceId, userId: agentUserId } },
   });
 
   if (profile) {
-    await prisma.agentSkill.deleteMany({
+    const delRes = await prisma.agentSkill.deleteMany({
       where: {
         agentProfileId: profile.id,
         skillId,
       },
     });
+    if (delRes.count > 0) {
+      await recordWorkspaceActivitySafe(prisma, {
+        workspaceId,
+        userId: actingUserId,
+        actorType: actingUserId ? "HUMAN" : "SYSTEM",
+        category: "TEAM",
+        action: AUDIT_ACTIONS.SKILL_REMOVED,
+        entityType: "AGENT_PROFILE",
+        entityId: profile.id,
+        severity: "INFO",
+        retentionClass: "OPERATIONAL",
+        source: "WEB_APP",
+        previousValue: { targetUserId: agentUserId, skillId },
+      });
+    }
   }
 
   await cacheService.del(`workspace:${workspaceId}:agents`);
@@ -1848,6 +2056,44 @@ export async function updateAgentStatus(workspaceId, agentUserId, data = {}, act
     throw err;
   }
 
+  const [actingMembership, targetMembership] = await Promise.all([
+    actingUserId
+      ? prisma.membership.findUnique({
+          where: { userId_workspaceId: { userId: actingUserId, workspaceId } },
+          select: { role: true, status: true },
+        })
+      : null,
+    prisma.membership.findUnique({
+      where: { userId_workspaceId: { userId: agentUserId, workspaceId } },
+      select: { role: true, status: true },
+    }),
+  ]);
+
+  if (!targetMembership) {
+    const err = new Error("Collaborateur introuvable dans cet espace de travail.");
+    err.status = 404;
+    throw err;
+  }
+
+  if (typeof data.autoAssignmentEnabled === "boolean" && actingUserId && actingUserId !== agentUserId) {
+    const actingRole = actingMembership?.role;
+    const targetRole = targetMembership.role;
+    if (actingRole === "MANAGER" && ["OWNER", "ADMIN"].includes(targetRole)) {
+      const err = new Error(
+        "Un manager ne peut pas modifier la participation d'un administrateur ou du propriétaire."
+      );
+      err.status = 403;
+      throw err;
+    }
+    if (actingRole === "ADMIN" && targetRole === "OWNER") {
+      const err = new Error(
+        "Seul le propriétaire peut modifier sa propre participation à l'attribution automatique."
+      );
+      err.status = 403;
+      throw err;
+    }
+  }
+
   const updateData = {};
   if (data.availability !== undefined) {
     if (!["AVAILABLE", "BUSY", "DND"].includes(data.availability)) {
@@ -1870,6 +2116,11 @@ export async function updateAgentStatus(workspaceId, agentUserId, data = {}, act
     updateData.phone = data.phone.trim();
   }
 
+  const existingProfile = await prisma.agentProfile.findUnique({
+    where: { workspaceId_userId: { workspaceId, userId: agentUserId } },
+    select: { availability: true, maxCapacity: true, autoAssignmentEnabled: true },
+  });
+
   const profile = await prisma.agentProfile.upsert({
     where: { workspaceId_userId: { workspaceId, userId: agentUserId } },
     create: {
@@ -1877,13 +2128,78 @@ export async function updateAgentStatus(workspaceId, agentUserId, data = {}, act
       userId: agentUserId,
       availability: "AVAILABLE",
       maxCapacity: 10,
-      autoAssignmentEnabled: true,
+      autoAssignmentEnabled: getDefaultAutoAssignmentForRole(targetMembership.role),
       ...updateData,
     },
     update: updateData,
   });
 
+  if (data.availability !== undefined && existingProfile?.availability !== profile.availability) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId: actingUserId || agentUserId,
+      actorType: "HUMAN",
+      category: "PRESENCE",
+      action: AUDIT_ACTIONS.AGENT_AVAILABILITY_CHANGED,
+      entityType: "AGENT_PROFILE",
+      entityId: profile.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { availability: existingProfile?.availability || "AVAILABLE" },
+      newValue: { availability: profile.availability },
+      details: { targetUserId: agentUserId },
+    });
+  }
+  if (typeof data.maxCapacity === "number" && existingProfile?.maxCapacity !== profile.maxCapacity) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId: actingUserId || null,
+      actorType: actingUserId ? "HUMAN" : "SYSTEM",
+      category: "TEAM",
+      action: AUDIT_ACTIONS.AGENT_CAPACITY_CHANGED,
+      entityType: "AGENT_PROFILE",
+      entityId: profile.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { maxCapacity: existingProfile?.maxCapacity ?? 10 },
+      newValue: { maxCapacity: profile.maxCapacity },
+      details: { targetUserId: agentUserId },
+    });
+  }
+  if (
+    typeof data.autoAssignmentEnabled === "boolean" &&
+    existingProfile?.autoAssignmentEnabled !== profile.autoAssignmentEnabled
+  ) {
+    await recordWorkspaceActivitySafe(prisma, {
+      workspaceId,
+      userId: actingUserId || null,
+      actorType: actingUserId ? "HUMAN" : "SYSTEM",
+      category: "TEAM",
+      action: AUDIT_ACTIONS.AGENT_AUTO_ASSIGN_TOGGLED,
+      entityType: "AGENT_PROFILE",
+      entityId: profile.id,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: {
+        autoAssignmentEnabled:
+          existingProfile?.autoAssignmentEnabled ?? getDefaultAutoAssignmentForRole(targetMembership.role),
+      },
+      newValue: { autoAssignmentEnabled: profile.autoAssignmentEnabled },
+      details: { targetUserId: agentUserId },
+    });
+  }
+
   await cacheService.del(`workspace:${workspaceId}:agents`);
+
+  if (data.autoAssignmentEnabled === true || typeof data.maxCapacity === "number") {
+    import("./agentService.js")
+      .then((mod) => mod.triggerWorkspaceQueueRebalance(workspaceId))
+      .catch(() => {});
+  }
+
   return profile;
 }
 
@@ -1942,6 +2258,68 @@ export async function suspendWorkspaceMember(actingUserId, { workspaceId, target
       include: { user: true },
     });
 
+    // Révoquer immédiatement les partages actifs du membre suspendu sur cet espace
+    await Promise.all([
+      tx.conversationShare.deleteMany({
+        where: {
+          agentId: targetUserId,
+          conversation: { workspaceId },
+        },
+      }),
+      tx.ticketShare.deleteMany({
+        where: {
+          agentId: targetUserId,
+          ticket: { workspaceId },
+        },
+      }),
+    ]);
+
+    // Remettre les conversations encore ouvertes du membre suspendu dans la file non attribuée avec traçabilité
+    const openAssignedConversations = await tx.conversation.findMany({
+      where: {
+        workspaceId,
+        assignedAgentId: targetUserId,
+        status: { in: ["ACTIVE", "WAITING_CUSTOMER"] },
+      },
+      select: { id: true, customerName: true, category: true, status: true },
+    });
+
+    if (openAssignedConversations.length > 0) {
+      await tx.conversation.updateMany({
+        where: { id: { in: openAssignedConversations.map((c) => c.id) } },
+        data: { assignedAgentId: null },
+      });
+
+      await tx.conversationAssignment.createMany({
+        data: openAssignedConversations.map((c) => ({
+          conversationId: c.id,
+          previousAgentId: targetUserId,
+          newAgentId: null,
+          assignedById: actingUserId,
+          reason: "MEMBER_SUSPENDED",
+        })),
+      });
+
+      for (const c of openAssignedConversations) {
+        await recordWorkspaceActivitySafe(tx, {
+          workspaceId,
+          userId: actingUserId,
+          actorType: "SYSTEM",
+          category: "CONVERSATION",
+          action: AUDIT_ACTIONS.CONVERSATION_REASSIGNED,
+          entityType: "CONVERSATION",
+          entityId: c.id,
+          severity: "WARNING",
+          retentionClass: "OPERATIONAL",
+          source: "MEMBER_SUSPENDED",
+          previousValue: { assignedAgentId: targetUserId },
+          newValue: { assignedAgentId: null },
+          details: { customerName: c.customerName, reason: "MEMBER_SUSPENDED" },
+          triggerRelay: false,
+        });
+      }
+    }
+
     await tx.auditLog.create({
       data: {
         workspaceId,
@@ -1951,15 +2329,23 @@ export async function suspendWorkspaceMember(actingUserId, { workspaceId, target
         entityId: targetMembership.id,
         details: {
           targetUserId,
-          targetEmail: targetMembership.user?.email,
+          targetName:
+            [targetMembership.user?.firstName, targetMembership.user?.lastName].filter(Boolean).join(" ").trim() ||
+            "Collaborateur",
           reason,
           suspendedAt: updated.suspendedAt,
         },
       },
     });
 
-    await cacheService.del(`workspace:${workspaceId}:agents`);
     return { success: true, message: "Collaborateur suspendu avec succès.", membership: updated };
+  }).then(async (res) => {
+    triggerAuditRelayAsync(workspaceId);
+    // Nettoyer présence Redis et caches workspace hors transaction
+    await clearUserPresence({ workspaceId, userId: targetUserId }).catch(() => {});
+    await cacheService.del(`workspace:${workspaceId}:agents`).catch(() => {});
+    await invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+    return res;
   });
 }
 
@@ -2041,7 +2427,9 @@ export async function reactivateWorkspaceMember(actingUserId, { workspaceId, tar
         entityId: targetMembership.id,
         details: {
           targetUserId,
-          targetEmail: targetMembership.user?.email,
+          targetName:
+            [targetMembership.user?.firstName, targetMembership.user?.lastName].filter(Boolean).join(" ").trim() ||
+            "Collaborateur",
           reactivatedAt: new Date().toISOString(),
         },
       },
@@ -2049,6 +2437,9 @@ export async function reactivateWorkspaceMember(actingUserId, { workspaceId, tar
 
     await cacheService.del(`workspace:${workspaceId}:agents`);
     return { success: true, message: "Collaborateur réactivé avec succès.", membership: updated };
+  }).then((res) => {
+    triggerAuditRelayAsync(workspaceId);
+    return res;
   });
 }
 
@@ -2142,7 +2533,8 @@ export async function reactivateCommercialSuspensions(actingUserId, { workspaceI
           entityId: mem.id,
           details: {
             targetUserId: mem.userId,
-            targetEmail: mem.user?.email,
+            targetName:
+              [mem.user?.firstName, mem.user?.lastName].filter(Boolean).join(" ").trim() || "Collaborateur",
             previousReason: "COMMERCIAL_DOWNGRADE",
             reactivatedAt: new Date().toISOString(),
           },
@@ -2167,7 +2559,11 @@ export async function reactivateCommercialSuspensions(actingUserId, { workspaceI
   if (externalTx) {
     return await executeReactivation(externalTx);
   }
-  return await prisma.$transaction(executeReactivation);
+  const res = await prisma.$transaction(executeReactivation);
+  if (res?.reactivatedCount > 0) {
+    triggerAuditRelayAsync(workspaceId);
+  }
+  return res;
 }
 
 

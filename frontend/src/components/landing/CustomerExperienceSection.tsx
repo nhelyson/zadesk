@@ -76,7 +76,7 @@ export const CustomerExperienceSection: React.FC = () => {
       label: "TROUVER",
       title: "Retrouvez l'entreprise que vous recherchez.",
       description:
-        "Parcourez le répertoire Zadesk et découvrez les entreprises, leurs activités et leurs informations.",
+        "Parcourez le répertoire Zalisk et découvrez les entreprises, leurs activités et leurs informations.",
       icon: Search,
     },
     {
@@ -103,7 +103,7 @@ export const CustomerExperienceSection: React.FC = () => {
       id="experience-client"
       data-nav-theme="light"
       aria-label="L'expérience côté client"
-      className="relative w-full bg-white text-[#0D1B3D] py-20 sm:py-28 lg:py-32 border-t border-slate-200/70 overflow-hidden"
+      className="relative w-full bg-white text-[#0D1B3D] py-20 sm:py-28 lg:py-32 overflow-hidden"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
@@ -111,17 +111,15 @@ export const CustomerExperienceSection: React.FC = () => {
         {/* 1. EN-TÊTE ÉDITORIALE DE LA SECTION                     */}
         {/* ======================================================== */}
         <div ref={headlineRef} className="max-w-3xl space-y-4 mb-14 sm:mb-16 lg:mb-20">
-          <span className="font-mono text-[11px] sm:text-xs font-bold uppercase tracking-[0.18em] text-emerald-700 block">
-            L&apos;expérience côté client
-          </span>
-
-          <h2 className="text-[clamp(2rem,4vw,3.25rem)] font-black text-[#0D1B3D] tracking-[-0.035em] leading-[1.08]">
-            Une entreprise à contacter ?<br />
-            Tout commence ici
+          <h2 className="text-[clamp(2.3rem,4.8vw,4.25rem)] font-black text-[#0D1B3D] tracking-[-0.04em] leading-[0.98] uppercase">
+            Une entreprise à contacter ?
+            <span className="block text-slate-400 font-medium">
+              Tout commence ici
+            </span>
           </h2>
 
           <p className="text-base sm:text-lg text-slate-600 leading-relaxed font-normal pt-1">
-            Retrouvez les entreprises présentes sur Zadesk, découvrez leur activité et entrez directement
+            Retrouvez les entreprises présentes sur Zalisk, découvrez leur activité et entrez directement
             en relation avec leur équipe. Une expérience simple, pensée pour rapprocher les entreprises
             des personnes qui les contactent.
           </p>
@@ -157,7 +155,7 @@ export const CustomerExperienceSection: React.FC = () => {
                       </div>
 
                       {/* Titre de l'étape */}
-                      <h3 className="text-lg sm:text-xl font-bold text-slate-950 tracking-tight leading-snug">
+                      <h3 className="text-lg sm:text-xl font-bold text-[#0D1B3D] tracking-tight leading-snug">
                         {item.title}
                       </h3>
 
@@ -175,7 +173,7 @@ export const CustomerExperienceSection: React.FC = () => {
             <div ref={ctaRef} className="pt-4 pl-6 sm:pl-8">
               <Link
                 href="/entreprises"
-                className="inline-flex items-center justify-center gap-2.5 px-7 py-3.5 rounded-full bg-[#0D1B3D] hover:bg-[#182C5E] text-white font-bold text-sm sm:text-base transition-all shadow-sm active:scale-[0.97] group cursor-pointer"
+                className="inline-flex items-center justify-center gap-2.5 h-12 px-6 rounded-xl bg-[#0D1B3D] hover:bg-[#15295B] text-white font-bold text-sm sm:text-base transition-all duration-150 shadow-sm active:scale-[0.98] group cursor-pointer"
               >
                 <span>Trouver une entreprise</span>
                 <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />

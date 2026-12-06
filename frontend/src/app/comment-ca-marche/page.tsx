@@ -18,8 +18,8 @@ import {
 import { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Comment ça marche — Zadesk Grand Public",
-  description: "Découvrez comment Zadesk simplifie la recherche et la prise de contact avec les services après-vente des entreprises au Congo.",
+  title: "Comment ça marche — Zalisk Grand Public",
+  description: "Découvrez comment Zalisk simplifie la recherche et la prise de contact avec les services après-vente des entreprises au Congo.",
 };
 
 export default function HowItWorksPage() {
@@ -27,7 +27,7 @@ export default function HowItWorksPage() {
     {
       num: "01",
       title: "Recherchez l'entreprise de votre choix",
-      desc: "Saisissez simplement le nom commercial, la marque ou le secteur d'activité (télécoms, banque, électricité, abonnement...) dans la barre de recherche intelligente Zadesk.",
+      desc: "Saisissez simplement le nom commercial, la marque ou le secteur d'activité (télécoms, banque, électricité, abonnement...) dans la barre de recherche intelligente Zalisk.",
       badge: "Recherche en direct",
       icon: <Search className="w-6 h-6 text-emerald-600" />,
     },
@@ -56,7 +56,7 @@ export default function HowItWorksPage() {
     {
       icon: <CheckCircle className="w-5 h-5 text-emerald-600" />,
       title: "Numéros certifiés officiels",
-      desc: "Évitez les arnaques et faux numéros. Zadesk vérifie les coordonnées directement auprès des entreprises partenaires.",
+      desc: "Évitez les arnaques et faux numéros. Zalisk vérifie les coordonnées directement auprès des entreprises partenaires.",
     },
     {
       icon: <Zap className="w-5 h-5 text-emerald-600" />,
@@ -82,10 +82,10 @@ export default function HowItWorksPage() {
             Guide d&apos;utilisation
           </span>
           <h1 className="text-3xl sm:text-5xl font-black text-slate-900 tracking-tight mt-4 mb-4">
-            Comment fonctionne Zadesk ?
+            Comment fonctionne Zalisk ?
           </h1>
           <p className="text-base sm:text-lg text-slate-600 leading-relaxed">
-            Zadesk est la passerelle nationale qui vous connecte en 1 clic au service après-vente officiel des entreprises en République du Congo.
+            Zalisk est la passerelle nationale qui vous connecte en 1 clic au service après-vente officiel des entreprises en République du Congo.
           </p>
         </div>
 
@@ -123,7 +123,7 @@ export default function HowItWorksPage() {
         {/* Value Pillars */}
         <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-10 mb-16 shadow-sm">
           <h2 className="text-2xl font-bold text-slate-900 text-center mb-8">
-            Pourquoi utiliser Zadesk pour joindre un SAV ?
+            Pourquoi utiliser Zalisk pour joindre un SAV ?
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {advantages.map((adv, i) => (

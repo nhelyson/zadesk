@@ -1,7 +1,8 @@
 import { prisma } from "../lib/prisma.js";
+import { getDefaultAutoAssignmentForRole } from "../security/permissions.js";
 
 /**
- * Auto-seed initial skills, agent profiles, tickets and conversations for a workspace if empty
+ * Auto-seed initial skills, agent profiles and tickets for a workspace if empty
  */
 export async function ensureWorkspaceAgentSeed(workspaceId, currentUserId) {
   try {
@@ -30,6 +31,11 @@ export async function ensureWorkspaceAgentSeed(workspaceId, currentUserId) {
       });
     }
 
+    const membership = await prisma.membership.findUnique({
+      where: { userId_workspaceId: { userId: currentUserId, workspaceId } },
+      select: { role: true },
+    });
+
     // 2. Ensure current user has an AgentProfile and at least 2 validated skills
     const profile = await prisma.agentProfile.upsert({
       where: {
@@ -43,8 +49,8 @@ export async function ensureWorkspaceAgentSeed(workspaceId, currentUserId) {
         userId: currentUserId,
         availability: "AVAILABLE",
         maxCapacity: 10,
-        autoAssignmentEnabled: true,
-        title: "Conseiller SAV Principal",
+        autoAssignmentEnabled: getDefaultAutoAssignmentForRole(membership?.role || "AGENT"),
+        title: membership?.role === "OWNER" ? "Propriétaire / Responsable SAV" : "Conseiller SAV Principal",
       },
       update: {},
     });
@@ -160,50 +166,6 @@ export async function ensureWorkspaceAgentSeed(workspaceId, currentUserId) {
           type: "RESOLUTION",
           content: "Facture certifiée au format PDF transmise par email. Dossier résolu avec succès.",
         },
-      });
-    }
-
-    // 4. If workspace has 0 conversations, create initial conversation with messages & internal note
-    const convCount = await prisma.conversation.count({ where: { workspaceId } });
-    if (convCount === 0) {
-      const conv = await prisma.conversation.create({
-        data: {
-          workspaceId,
-          assignedAgentId: currentUserId,
-          customerName: "Koffi Jean-Luc",
-          customerPhone: "+242 06 480 92 10",
-          channel: "PORTAL",
-          status: "ACTIVE",
-          priority: "HIGH",
-        },
-      });
-
-      await prisma.conversationMessage.createMany({
-        data: [
-          {
-            conversationId: conv.id,
-            senderType: "CUSTOMER",
-            senderName: "Koffi Jean-Luc",
-            content: "Bonjour, j'ai déposé mon matériel en agence hier et je souhaite savoir si le diagnostic a débuté.",
-            isInternalNote: false,
-          },
-          {
-            conversationId: conv.id,
-            senderId: currentUserId,
-            senderType: "INTERNAL_NOTE",
-            senderName: "Note interne (Confidentiel)",
-            content: "Matériel inspecté par l'atelier technique ce matin : nappe d'affichage endommagée, pièce de rechange disponible en stock.",
-            isInternalNote: true,
-          },
-          {
-            conversationId: conv.id,
-            senderId: currentUserId,
-            senderType: "AGENT_REPLY",
-            senderName: "Agent Zadesk",
-            content: "Bonjour M. Koffi ! Le diagnostic a été réalisé par notre équipe technique. Votre appareil sera prêt pour retrait dès cet après-midi 15h.",
-            isInternalNote: false,
-          },
-        ],
       });
     }
   } catch (err) {

@@ -36,7 +36,15 @@ export async function getEstablishment(req, res, next) {
 export async function createEstablishment(req, res, next) {
   try {
     const { workspaceId } = req.params;
-    const establishment = await establishmentService.createEstablishment(workspaceId, req.body);
+    const establishment = await establishmentService.createEstablishment(
+      workspaceId,
+      req.body,
+      req.user?.id || null,
+      {
+        ipAddress: req.ip || req.socket?.remoteAddress || null,
+        userAgent: req.headers["user-agent"] || null,
+      }
+    );
     return sendSuccess(res, { establishment }, "Établissement créé avec succès.", 201);
   } catch (error) {
     next(error);
@@ -46,7 +54,16 @@ export async function createEstablishment(req, res, next) {
 export async function updateEstablishment(req, res, next) {
   try {
     const { workspaceId, establishmentId } = req.params;
-    const establishment = await establishmentService.updateEstablishment(workspaceId, establishmentId, req.body);
+    const establishment = await establishmentService.updateEstablishment(
+      workspaceId,
+      establishmentId,
+      req.body,
+      req.user?.id || null,
+      {
+        ipAddress: req.ip || req.socket?.remoteAddress || null,
+        userAgent: req.headers["user-agent"] || null,
+      }
+    );
     return sendSuccess(res, { establishment }, "Établissement mis à jour avec succès.");
   } catch (error) {
     next(error);
@@ -56,7 +73,15 @@ export async function updateEstablishment(req, res, next) {
 export async function deleteEstablishment(req, res, next) {
   try {
     const { workspaceId, establishmentId } = req.params;
-    await establishmentService.deleteEstablishment(workspaceId, establishmentId);
+    await establishmentService.deleteEstablishment(
+      workspaceId,
+      establishmentId,
+      req.user?.id || null,
+      {
+        ipAddress: req.ip || req.socket?.remoteAddress || null,
+        userAgent: req.headers["user-agent"] || null,
+      }
+    );
     return sendSuccess(res, { success: true }, "Établissement supprimé avec succès.");
   } catch (error) {
     next(error);

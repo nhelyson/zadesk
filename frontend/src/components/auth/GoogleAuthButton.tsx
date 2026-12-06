@@ -282,7 +282,7 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
                   href="/register"
                   className="font-bold text-rose-900 underline hover:text-rose-950 inline-flex items-center gap-1 transition-colors"
                 >
-                  Créer mon compte Zadesk →
+                  Créer mon compte Zalisk →
                 </Link>
               )}
             </div>

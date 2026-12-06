@@ -61,7 +61,7 @@ export async function registerUser({ firstName, lastName, email, password }) {
 }
 
 /**
- * Step 1: Validate email & password and initiate OTP verification for existing account
+ * Validate email & password and issue a direct session (login OTP removed in favor of Version B alerts)
  */
 export async function loginUser({ email, password }) {
   const normalizedEmail = email.toLowerCase().trim();
@@ -87,18 +87,13 @@ export async function loginUser({ email, password }) {
     throw new AuthError("Identifiants incorrects. Veuillez vérifier votre email et mot de passe.", 401, "INVALID_CREDENTIALS");
   }
 
-  logger.info(`Identifiants vérifiés pour ${user.id}, envoi du code OTP.`);
-
-  // Generate and send login OTP
-  const otpResult = await createAndSendLoginOtp({ user });
+  const { sessionToken, expiresAt } = await createSession(user.id, "PASSWORD");
+  logger.info(`Connexion directe réussie pour l'utilisateur : ${user.id}`);
 
   return {
-    requiresOtp: true,
-    tempToken: otpResult.tempToken,
-    email: user.email,
-    purpose: "LOGIN",
-    message: "Identifiants valides. Un code de vérification à 6 chiffres a été envoyé à votre adresse email.",
-    devCode: otpResult.devCode,
+    user,
+    sessionToken,
+    expiresAt,
   };
 }
 
@@ -117,7 +112,7 @@ export async function finalizeAuthWithOtp({ tempToken, otp, purpose }) {
   }
 
   // Create definitive session in database
-  const { sessionToken, expiresAt } = await createSession(user.id);
+  const { sessionToken, expiresAt } = await createSession(user.id, "OTP");
 
   logger.info(`Session définitive créée avec succès pour l'utilisateur: ${user.id}`);
 
@@ -199,7 +194,7 @@ export async function authenticateWithGoogle(credential, mode = "login") {
     });
     logger.info(`Nouvel utilisateur créé via Google (/register): ${user.id} (${cleanEmail})`);
 
-    const { sessionToken, expiresAt } = await createSession(user.id);
+    const { sessionToken, expiresAt } = await createSession(user.id, "GOOGLE");
     return { user, sessionToken, expiresAt, isNewUser: true };
   }
 
@@ -232,7 +227,7 @@ export async function authenticateWithGoogle(credential, mode = "login") {
     }
 
     // Create session for the real user identity
-    const { sessionToken, expiresAt } = await createSession(user.id);
+    const { sessionToken, expiresAt } = await createSession(user.id, "GOOGLE");
     return { user, sessionToken, expiresAt, isNewUser: false };
   }
 

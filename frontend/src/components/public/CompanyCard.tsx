@@ -30,7 +30,7 @@ export function CompanyCard({ company }: CompanyCardProps) {
 
   const whatsappUrl = cleanWhatsAppNumber
     ? `https://wa.me/${cleanWhatsAppNumber}?text=${encodeURIComponent(
-        `Bonjour le service après-vente de ${company.name}, je vous contacte depuis la plateforme Zadesk pour une demande d'assistance.`
+        `Bonjour le service après-vente de ${company.name}, je vous contacte depuis la plateforme Zalisk pour une demande d'assistance.`
       )}`
     : null;
 

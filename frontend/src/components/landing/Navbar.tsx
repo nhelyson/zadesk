@@ -46,9 +46,9 @@ const THEME_STYLES: Record<NavTheme, ThemeStyles> = {
     publicBtnHoverBg: "hover:bg-emerald-50/70 hover:border-emerald-600/45",
     loginBtnText: "text-slate-600",
     loginBtnHover: "hover:text-slate-950",
-    primaryBtnBg: "bg-slate-950",
+    primaryBtnBg: "bg-[#0D1B3D]",
     primaryBtnText: "text-white",
-    primaryBtnHover: "hover:bg-slate-900",
+    primaryBtnHover: "hover:bg-[#15295B]",
     mobileToggleText: "text-slate-800",
     mobileToggleHoverBg: "hover:bg-slate-100",
     mobileDrawerBg: "bg-white/98",
@@ -69,9 +69,9 @@ const THEME_STYLES: Record<NavTheme, ThemeStyles> = {
     publicBtnHoverBg: "hover:bg-emerald-50/70 hover:border-emerald-600/45",
     loginBtnText: "text-slate-600",
     loginBtnHover: "hover:text-slate-950",
-    primaryBtnBg: "bg-slate-950",
+    primaryBtnBg: "bg-[#0D1B3D]",
     primaryBtnText: "text-white",
-    primaryBtnHover: "hover:bg-slate-900",
+    primaryBtnHover: "hover:bg-[#15295B]",
     mobileToggleText: "text-slate-800",
     mobileToggleHoverBg: "hover:bg-slate-100",
     mobileDrawerBg: "bg-white/98",
@@ -209,7 +209,7 @@ export const Navbar = () => {
           <Link
             href="/"
             className="group flex items-center transition-transform duration-150 active:scale-[0.98]"
-            aria-label="Accueil Zadesk"
+            aria-label="Accueil Zalisk"
           >
             <Logo size="md" isDark={styles.isDark} />
           </Link>
@@ -284,11 +284,11 @@ export const Navbar = () => {
             {isInstallable && !isInstalled && (
               <button
                 onClick={promptInstall}
-                aria-label="Installer l'application Zadesk"
+                aria-label="Installer l'application Zalisk"
                 className={`p-2 rounded-lg border text-slate-500 hover:text-slate-900 border-slate-200/80 hover:bg-slate-100 transition-colors duration-150 ${
                   styles.isDark ? "text-slate-400 hover:text-white border-slate-800 hover:bg-slate-800" : ""
                 }`}
-                title="Installer l'application Zadesk"
+                title="Installer l'application Zalisk"
               >
                 <Download className="w-4 h-4" />
               </button>
@@ -390,7 +390,7 @@ export const Navbar = () => {
             <Link
               href="/register"
               onClick={() => setMobileMenuOpen(false)}
-              className="w-full h-11 rounded-xl bg-slate-950 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform shadow-xs"
+              className="w-full h-11 rounded-xl bg-[#0D1B3D] hover:bg-[#15295B] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all shadow-xs"
             >
               <span>Créer mon espace</span>
               <ArrowRight className="w-4 h-4 opacity-80" />
@@ -413,7 +413,7 @@ export const Navbar = () => {
                 className="w-full h-10 rounded-xl text-slate-600 font-medium text-xs inline-flex items-center justify-center gap-2 hover:bg-slate-50 transition-colors"
               >
                 <Download className="w-3.5 h-3.5 text-slate-500" />
-                <span>Installer l&apos;application Zadesk</span>
+                <span>Installer l&apos;application Zalisk</span>
               </button>
             )}
 

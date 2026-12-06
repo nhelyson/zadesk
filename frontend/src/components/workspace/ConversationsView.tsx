@@ -2,45 +2,21 @@
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import Link from 'next/link';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   MessageSquare,
-  Search,
   Layers,
-  Send,
-  CheckCheck,
-  AlertCircle,
-  FolderKanban,
-  Bot,
-  User,
-  Phone,
-  Clock,
-  ShieldCheck,
-  CheckCircle2,
-  Paperclip,
-  Smile,
-  ArrowLeft,
-  ChevronRight,
-  UserCheck,
-  Zap,
-  Lock,
-  Plus,
-  Info,
   RefreshCw,
-  ExternalLink,
+  Search,
   X,
+  Zap,
 } from 'lucide-react';
 import { useWorkspace } from '@/components/workspace/WorkspaceContext';
-import { agentApi } from '@/lib/api';
-import { AgentConversationItem } from '@/types/workspace';
-import gsap from 'gsap';
-import { motion, AnimatePresence } from 'motion/react';
+import { agentApi, workspaceApi } from '@/lib/api';
 import {
-  Surface,
-  Hairline,
-  Pressable,
-  StatusPill,
-  EmptyState,
-} from '@/components/workspace/design-system';
+  AgentConversationItem,
+  ConversationReplyTo,
+} from '@/types/workspace';
 import {
   PulseConstellationCanvas,
   PulseCanvasMessageEvent,
@@ -54,30 +30,22 @@ import {
   savePulseReadStore,
   computeConversationUnreadCount,
   markConversationAsReadInStore,
+  markConversationAsUnreadInStore,
   incrementConversationUnreadInStore,
   matchesConversationFilter,
   matchesConversationSearch,
   applyIncomingPulseEventToConversations,
-  getConversationPreview,
   getConversationLastTimestamp,
 } from '@/components/pulse/pulseState';
+import { ConversationListPane } from '@/components/conversations/ConversationListPane';
+import { ConversationThreadPane } from '@/components/conversations/ConversationThreadPane';
+import {
+  ConversationContextDrawer,
+  TeamMemberOption,
+} from '@/components/conversations/ConversationContextDrawer';
 
 export interface ConversationsViewProps {
   previewConversations?: AgentConversationItem[];
-}
-
-function getAssignedAgentDisplayName(
-  agent: AgentConversationItem['assignedAgent']
-): string | null {
-  if (!agent) return null;
-  const direct = [agent.firstName, agent.lastName].filter(Boolean).join(' ').trim();
-  if (direct) return direct;
-  if (agent.user) {
-    const nested = [agent.user.firstName, agent.user.lastName].filter(Boolean).join(' ').trim();
-    if (nested) return nested;
-    if (agent.user.email) return agent.user.email;
-  }
-  return agent.email || null;
 }
 
 export function ConversationsView({ previewConversations }: ConversationsViewProps = {}) {
@@ -88,143 +56,84 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     sseStatus: globalSseStatus,
     setActiveViewedConversationId,
     dismissPulseConversationNotifications,
+    setIsMobileConversationThread,
+    markConversationReadServer,
+    markConversationUnreadServer,
   } = useWorkspace();
-  const [conversations, setConversations] = useState<AgentConversationItem[]>(previewConversations || []);
-  const [activeConvId, setActiveConvId] = useState<string | null>(previewConversations?.[0]?.id || null);
+
+  const [viewMode, setViewMode] = useState<'classic' | 'pulse'>('classic');
+  const prefersReducedMotion = useReducedMotion();
+  const [conversations, setConversations] = useState<AgentConversationItem[]>(
+    previewConversations || []
+  );
+  const [activeConvId, setActiveConvId] = useState<string | null>(
+    previewConversations?.[0]?.id || null
+  );
   const [loading, setLoading] = useState(!previewConversations);
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
+  const [convScope, setConvScope] = useState<'default' | 'mine' | 'shared' | 'unassigned'>('default');
   const [searchTerm, setSearchTerm] = useState('');
+  const isSupervisor = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
 
-  // Mode de visualisation : Cockpit Opérationnel (Défaut) vs Constellation Pulse
-  const [viewMode, setViewMode] = useState<'classic' | 'pulse'>('classic');
+  // Mobile navigation & drawers
+  const [isMobileViewingThread, setIsMobileViewingThread] = useState(false);
+  const [isContextDrawerOpen, setIsContextDrawerOpen] = useState(false);
   const [isPulseDrawerOpen, setIsPulseDrawerOpen] = useState(false);
-  const [pulseEvent, setPulseEvent] = useState<PulseCanvasMessageEvent | null>(null);
-  const [newNodeEvent, setNewNodeEvent] = useState<PulseCanvasNewNodeEvent | null>(null);
 
-  // Persistance des statuts lu/non-lu par espace & utilisateur
-  const readStorageKey = useMemo(
-    () => (previewConversations ? null : getPulseReadStorageKey(currentWorkspace?.id, user?.id)),
-    [previewConversations, currentWorkspace?.id, user?.id]
-  );
-  const [readStore, setReadStore] = useState<PulseReadStore>({ readAt: {}, unreadCounts: {} });
-
-  useEffect(() => {
-    setReadStore(loadPulseReadStore(readStorageKey));
-  }, [readStorageKey]);
-
-  const unreadCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    conversations.forEach((conv) => {
-      map[conv.id] = computeConversationUnreadCount(conv, readStore);
-    });
-    return map;
-  }, [conversations, readStore]);
-
-  const markConversationRead = useCallback(
-    (conversationId: string, timestampMs?: number) => {
-      if (!conversationId) return;
-      setReadStore((prev) => {
-        const next = markConversationAsReadInStore(prev, conversationId, timestampMs);
-        savePulseReadStore(readStorageKey, next);
-        return next;
-      });
-    },
-    [readStorageKey]
-  );
-  // Volet Fiche Client & Ticket (ouvert par défaut sur Desktop >= 1280px)
-  const [isCustomerPanelOpen, setIsCustomerPanelOpen] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.innerWidth >= 1280) {
-      setIsCustomerPanelOpen(true);
-    }
-  }, []);
-
-  // État du fil de discussion actif (séparation stricte de la boîte de réception)
-  const [activeThreadMessages, setActiveThreadMessages] = useState<any[]>([]);
+  // Active conversation details & pagination
+  const [teamMembers, setTeamMembers] = useState<TeamMemberOption[]>([]);
+  const [activeConvDetails, setActiveConvDetails] = useState<AgentConversationItem | null>(null);
+  const [activeThreadMessages, setActiveThreadMessages] = useState<AgentConversationItem['messages']>([]);
   const [loadingThread, setLoadingThread] = useState(false);
-  const threadScrollContainerRef = useRef<HTMLDivElement>(null);
-  const threadEndRef = useRef<HTMLDivElement>(null);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
 
-  // Message form
-  const [replyText, setReplyText] = useState('');
-  const [isInternalNote, setIsInternalNote] = useState(false);
+  // Typing indicators (ephemeral client typing map + agent throttle refs)
+  const [typingByConv, setTypingByConv] = useState<
+    Record<string, { isTyping: boolean; customerName?: string; expiresAt: number }>
+  >({});
+  const lastAgentTypingPingAtRef = useRef<Record<string, number>>({});
+  const stopAgentTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeAgentTypingConvRef = useRef<string | null>(null);
+
+  // Collaboration / Reassign / Share / Assistance
+  const [reassignTargetId, setReassignTargetId] = useState<string>('');
+  const [reassignReason, setReassignReason] = useState<string>('');
+  const [shareTargetId, setShareTargetId] = useState<string>('');
+  const [shareAccessLevel, setShareAccessLevel] = useState<'READ_ONLY' | 'CONTRIBUTE'>('CONTRIBUTE');
+  const [assistanceNote, setAssistanceNote] = useState<string>('');
+  const [showAssistanceForm, setShowAssistanceForm] = useState(false);
+  const [collabBusy, setCollabBusy] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Link Ticket Modal
+  // Ticket creation modal
   const [isLinkTicketModalOpen, setIsLinkTicketModalOpen] = useState(false);
   const [ticketTitle, setTicketTitle] = useState('');
   const [ticketPriority, setTicketPriority] = useState('MEDIUM');
   const [creatingTicket, setCreatingTicket] = useState(false);
 
-  // Canned Responses Modal
+  // Canned responses modal + injection bridge
   const [isCannedResponsesModalOpen, setIsCannedResponsesModalOpen] = useState(false);
   const [cannedCategoryFilter, setCannedCategoryFilter] = useState('ALL');
   const [cannedSearchTerm, setCannedSearchTerm] = useState('');
+  const [injectedCannedSnippet, setInjectedCannedSnippet] = useState<{ id: number; text: string } | null>(
+    null
+  );
 
-  const cannedResponsesList = (
-    Array.isArray(currentWorkspace?.cannedResponses) && currentWorkspace.cannedResponses.length > 0
-      ? currentWorkspace.cannedResponses
-      : [
-          {
-            id: 'cr-1',
-            title: 'Prise en charge immédiate',
-            category: 'Accueil',
-            shortcut: '/bonjour',
-            content: "Bonjour, votre demande a bien été reçue par notre équipe SAV. Nous l'examinons actuellement et revenons vers vous dans les plus brefs délais.",
-            isActive: true,
-          },
-          {
-            id: 'cr-2',
-            title: 'Demande de précision / photo',
-            category: 'Suivi des demandes',
-            shortcut: '/details',
-            content: "Afin de traiter votre dossier au plus vite, pourriez-vous nous transmettre une photo ou une description détaillée du problème rencontré ?",
-            isActive: true,
-          },
-          {
-            id: 'cr-3',
-            title: 'Délais de traitement SAV',
-            category: 'Délais de traitement',
-            shortcut: '/delais',
-            content: "Nos techniciens interviennent sous 24h à 48h ouvrées. Vous recevrez une notification par message dès que l'intervention est planifiée.",
-            isActive: true,
-          },
-          {
-            id: 'cr-4',
-            title: 'Clôture et résolution',
-            category: 'Clôture de conversation',
-            shortcut: '/cloture',
-            content: "Votre demande a été traitée avec succès par notre équipe. Restons à votre disposition si vous avez la moindre question complémentaire. Excellente journée !",
-            isActive: true,
-          },
-        ]
-  ).filter((cr: any) => cr.isActive !== false);
-
-  const filteredCannedResponses = cannedResponsesList.filter((cr: any) => {
-    if (cannedCategoryFilter !== 'ALL' && cr.category !== cannedCategoryFilter) return false;
-    if (cannedSearchTerm) {
-      const q = cannedSearchTerm.toLowerCase();
-      return (
-        cr.title.toLowerCase().includes(q) ||
-        cr.content.toLowerCase().includes(q) ||
-        (cr.shortcut && cr.shortcut.toLowerCase().includes(q))
-      );
-    }
-    return true;
-  });
-
-  const handleSelectCanned = (content: string) => {
-    setReplyText((prev) => (prev ? `${prev}\n${content}` : content));
-    setIsCannedResponsesModalOpen(false);
-  };
-
-  const [isMobileViewingThread, setIsMobileViewingThread] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  // Pulse real-time read tracking & animations
+  const readStorageKey = useMemo(
+    () => (previewConversations ? null : getPulseReadStorageKey(currentWorkspace?.id, user?.id)),
+    [previewConversations, currentWorkspace?.id, user?.id]
+  );
+  const [readStore, setReadStore] = useState<PulseReadStore>({ readAt: {}, unreadCounts: {} });
+  const [pulseEvent, setPulseEvent] = useState<PulseCanvasMessageEvent | null>(null);
+  const [newNodeEvent, setNewNodeEvent] = useState<PulseCanvasNewNodeEvent | null>(null);
 
   const activeConvIdRef = useRef(activeConvId);
   activeConvIdRef.current = activeConvId;
   const processedPulseEventIdsRef = useRef<Set<string>>(new Set());
+
   const isThreadActivelyVisible =
     Boolean(activeConvId) &&
     (viewMode === 'pulse'
@@ -233,149 +142,333 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
   const isThreadActivelyVisibleRef = useRef(isThreadActivelyVisible);
   isThreadActivelyVisibleRef.current = isThreadActivelyVisible;
 
-  // Deep-link ?id=<conversationId> (depuis une notification Push ou Email)
+  useEffect(() => {
+    setReadStore(loadPulseReadStore(readStorageKey));
+  }, [readStorageKey]);
+
+  // Open desktop dossier panel cleanly by default on wide screens (>= 1280px)
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1280) {
+      setIsContextDrawerOpen(true);
+    }
+  }, []);
+
+  // Periodic cleanup of expired typing indicators (9s safety TTL)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setTypingByConv((prev) => {
+        let changed = false;
+        const next: typeof prev = {};
+        Object.entries(prev).forEach(([cid, entry]) => {
+          if (entry.isTyping && entry.expiresAt > now) {
+            next[cid] = entry;
+          } else {
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    }, 2000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Synchroniser l'affichage mobile (masquer la barre inférieure lorsque le conseiller est dans un fil)
+  useEffect(() => {
+    setIsMobileConversationThread(Boolean(isMobileViewingThread && viewMode === 'classic'));
+    return () => setIsMobileConversationThread(false);
+  }, [isMobileViewingThread, viewMode, setIsMobileConversationThread]);
+
+  // Deep-link ?id=<conversationId>, ?search=<term> et ?view=pulse
   useEffect(() => {
     if (previewConversations || typeof window === 'undefined') return;
-    const convParam = new URLSearchParams(window.location.search).get('id');
+    const params = new URLSearchParams(window.location.search);
+    const convParam = params.get('id');
+    const searchParam = params.get('search');
+    const viewParam = params.get('view');
+    if (viewParam === 'pulse') {
+      setViewMode('pulse');
+    }
+    if (searchParam && searchParam.trim()) {
+      setSearchTerm(searchParam.trim());
+    }
     if (convParam) {
       setActiveConvId(convParam);
       activeConvIdRef.current = convParam;
-      if (window.innerWidth < 768) {
+      if (viewParam === 'pulse') {
+        setIsPulseDrawerOpen(true);
+      } else if (window.innerWidth < 768) {
         setIsMobileViewingThread(true);
       }
     }
   }, [previewConversations]);
 
-  // Auto-scroll intelligent dans le fil de discussion
-  const scrollToBottom = useCallback((smooth = true) => {
-    if (threadEndRef.current) {
-      threadEndRef.current.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
-    }
-  }, []);
+  const markConversationRead = useCallback(
+    (conversationId: string, messageTimestampMs?: number) => {
+      if (!conversationId) return;
+      setReadStore((prev) => {
+        const next = markConversationAsReadInStore(prev, conversationId, messageTimestampMs);
+        savePulseReadStore(readStorageKey, next);
+        return next;
+      });
+      if (!previewConversations) {
+        void markConversationReadServer(conversationId);
+      }
+    },
+    [readStorageKey, previewConversations, markConversationReadServer]
+  );
 
-  // Chargement complet du fil de discussion actif (tous les messages historiques dans l'ordre ascendant)
+  const markConversationUnread = useCallback(
+    (conversationId: string) => {
+      if (!conversationId) return;
+      setReadStore((prev) => {
+        const next = markConversationAsUnreadInStore(prev, conversationId);
+        savePulseReadStore(readStorageKey, next);
+        return next;
+      });
+      if (!previewConversations) {
+        void markConversationUnreadServer(conversationId);
+      }
+    },
+    [readStorageKey, previewConversations, markConversationUnreadServer]
+  );
+
+  // Stop agent typing helper
+  const emitAgentTyping = useCallback(
+    (convId: string | null, isTyping: boolean) => {
+      if (previewConversations || !currentWorkspace?.id || !convId) return;
+
+      if (!isTyping) {
+        if (stopAgentTypingTimerRef.current) {
+          clearTimeout(stopAgentTypingTimerRef.current);
+          stopAgentTypingTimerRef.current = null;
+        }
+        if (activeAgentTypingConvRef.current === convId) {
+          activeAgentTypingConvRef.current = null;
+          lastAgentTypingPingAtRef.current[convId] = 0;
+          agentApi.sendTyping(currentWorkspace.id, convId, false).catch(() => {});
+        }
+        return;
+      }
+
+      const now = Date.now();
+      const lastPing = lastAgentTypingPingAtRef.current[convId] || 0;
+      if (activeAgentTypingConvRef.current !== convId || now - lastPing >= 2500) {
+        activeAgentTypingConvRef.current = convId;
+        lastAgentTypingPingAtRef.current[convId] = now;
+        agentApi.sendTyping(currentWorkspace.id, convId, true).catch(() => {});
+      }
+
+      if (stopAgentTypingTimerRef.current) {
+        clearTimeout(stopAgentTypingTimerRef.current);
+      }
+      stopAgentTypingTimerRef.current = setTimeout(() => {
+        emitAgentTyping(convId, false);
+      }, 4000);
+    },
+    [previewConversations, currentWorkspace?.id]
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPageHide = () => {
+      if (activeAgentTypingConvRef.current) {
+        emitAgentTyping(activeAgentTypingConvRef.current, false);
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      if (activeAgentTypingConvRef.current) {
+        emitAgentTyping(activeAgentTypingConvRef.current, false);
+      }
+    };
+  }, [emitAgentTyping]);
+
+  // Load active conversation messages with progressive pagination (limit 60)
   const loadActiveConversationThread = useCallback(
     async (convId: string, isSilent = false) => {
       if (previewConversations || !currentWorkspace?.id || !convId) return;
-      if (!isSilent) {
-        setLoadingThread(true);
-      }
+      if (!isSilent) setLoadingThread(true);
       try {
-        const details = await agentApi.getConversationDetails(currentWorkspace.id, convId);
-        if (details && Array.isArray(details.messages)) {
-          if (activeConvIdRef.current === convId) {
+        const details = await agentApi.getConversationDetails(currentWorkspace.id, convId, {
+          limit: 60,
+        });
+        if (details && activeConvIdRef.current === convId) {
+          setActiveConvDetails(details);
+          setHasMoreMessages(Boolean(details.hasMoreMessages));
+          if (Array.isArray(details.messages)) {
             setActiveThreadMessages(details.messages);
           }
+          if (details.customerTyping?.isTyping) {
+            setTypingByConv((prev) => ({
+              ...prev,
+              [convId]: {
+                isTyping: true,
+                customerName: details.customerTyping.customerName,
+                expiresAt: Date.now() + 9000,
+              },
+            }));
+          }
         }
-      } catch (err: any) {
+      } catch (err) {
         console.error('Failed to load active conversation thread:', err);
       } finally {
-        if (!isSilent) {
-          setLoadingThread(false);
-        }
+        if (!isSilent) setLoadingThread(false);
       }
     },
     [previewConversations, currentWorkspace?.id]
   );
 
-  // Chargement de la liste des conversations (aperçu boîte de réception)
+  const handleLoadOlderMessages = useCallback(async () => {
+    if (
+      previewConversations ||
+      !currentWorkspace?.id ||
+      !activeConvId ||
+      loadingOlderMessages ||
+      activeThreadMessages.length === 0
+    ) {
+      return;
+    }
+    const oldestId = activeThreadMessages[0]?.id;
+    if (!oldestId) return;
+
+    setLoadingOlderMessages(true);
+    try {
+      const older = await agentApi.getConversationDetails(currentWorkspace.id, activeConvId, {
+        limit: 50,
+        beforeId: oldestId,
+      });
+      if (older && Array.isArray(older.messages) && activeConvIdRef.current === activeConvId) {
+        setHasMoreMessages(Boolean(older.hasMoreMessages));
+        setActiveThreadMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.id));
+          const uniqueOlder = older.messages.filter((m: any) => !seen.has(m.id));
+          return [...uniqueOlder, ...prev];
+        });
+      }
+    } catch (err) {
+      console.error('Failed to load older messages:', err);
+    } finally {
+      setLoadingOlderMessages(false);
+    }
+  }, [
+    previewConversations,
+    currentWorkspace?.id,
+    activeConvId,
+    loadingOlderMessages,
+    activeThreadMessages,
+  ]);
+
+  // Team members for reassignment & shares
+  useEffect(() => {
+    if (previewConversations || !currentWorkspace?.id) return;
+    workspaceApi
+      .getTeamMembers(currentWorkspace.id)
+      .then((list) => {
+        if (Array.isArray(list)) setTeamMembers(list);
+      })
+      .catch(() => {});
+  }, [previewConversations, currentWorkspace?.id]);
+
+  // Fetch conversations list
   const fetchConversations = useCallback(
     async (selectId?: string, isSilent = false) => {
       if (previewConversations || !currentWorkspace?.id) return;
-      if (!isSilent) {
-        setLoading(true);
-      }
+      if (!isSilent) setLoading(true);
       try {
-        const data = await agentApi.getConversations(currentWorkspace.id);
-        const rawItems = Array.isArray(data) ? data : ((data as any)?.conversations || []);
+        const data = await agentApi.getConversations(currentWorkspace.id, convScope, {
+          search: searchTerm.trim() || undefined,
+          limit: 120,
+        });
+        const rawItems = Array.isArray(data) ? data : (data as any)?.conversations || [];
         const uniqueById = new Map<string, AgentConversationItem>();
         rawItems.forEach((item: AgentConversationItem) => {
           if (item && item.id) uniqueById.set(item.id, item);
         });
         const items = Array.from(uniqueById.values());
         setConversations(items);
-        if (items.length > 0) {
+        if (items.length > 0 && !searchTerm.trim()) {
           const targetId = selectId || activeConvIdRef.current;
-          if (targetId && items.some((c: any) => c.id === targetId)) {
+          if (targetId && items.some((c) => c.id === targetId)) {
             setActiveConvId(targetId);
           } else if (!activeConvIdRef.current) {
             setActiveConvId(items[0].id);
           }
         }
-      } catch (err: any) {
-        console.error('Failed to load conversations:', err);
+      } catch (err) {
+        console.error('Failed to fetch conversations:', err);
       } finally {
-        if (!isSilent) {
-          setLoading(false);
-        }
+        if (!isSilent) setLoading(false);
       }
     },
-    [previewConversations, currentWorkspace?.id]
+    [previewConversations, currentWorkspace?.id, convScope, searchTerm]
   );
 
-  // Synchronisation du fil complet dès que la conversation active change
+  // Initial + debounced fetch when workspace / scope / search changes
   useEffect(() => {
-    if (previewConversations) {
-      const conv = previewConversations.find((c) => c.id === activeConvId);
-      setActiveThreadMessages(conv?.messages || []);
-      return;
+    if (previewConversations) return;
+    const timer = setTimeout(() => {
+      fetchConversations();
+    }, searchTerm ? 260 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchConversations, previewConversations, searchTerm]);
+
+  // Load details on conversation change
+  useEffect(() => {
+    if (previewConversations) return;
+    const prevTypingConv = activeAgentTypingConvRef.current;
+    if (prevTypingConv && prevTypingConv !== activeConvId) {
+      emitAgentTyping(prevTypingConv, false);
     }
+
     if (activeConvId) {
+      const localConv = conversations.find((c) => c.id === activeConvId);
+      setActiveConvDetails(null);
+      setActiveThreadMessages(localConv?.messages || []);
+      setHasMoreMessages(false);
+      setFeedback(null);
       loadActiveConversationThread(activeConvId);
     } else {
+      setActiveConvDetails(null);
       setActiveThreadMessages([]);
+      setHasMoreMessages(false);
     }
-  }, [activeConvId, previewConversations, loadActiveConversationThread]);
+  }, [activeConvId, previewConversations, loadActiveConversationThread, emitAgentTyping]);
 
-  // Défilement automatique quand de nouveaux messages arrivent
-  useEffect(() => {
-    const container = threadScrollContainerRef.current;
-    if (!container) return;
-    const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 250;
-    if (isNearBottom) {
-      scrollToBottom();
-    }
-  }, [activeThreadMessages, scrollToBottom]);
-
-  // Orchestration GSAP d'arrivée des messages dans le fil de discussion
-  useEffect(() => {
-    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReducedMotion || !threadScrollContainerRef.current) return;
-
-    const bubbles = threadScrollContainerRef.current.querySelectorAll('.conversation-bubble');
-    if (bubbles.length > 0) {
-      gsap.fromTo(
-        bubbles,
-        { opacity: 0, y: 6 },
-        { opacity: 1, y: 0, duration: 0.3, stagger: 0.03, ease: 'power2.out' }
-      );
-    }
-  }, [activeConvId, activeThreadMessages.length]);
-
-  useEffect(() => {
-    if (previewConversations) {
-      setConversations(previewConversations);
-      if (previewConversations.length > 0 && !activeConvId) {
-        setActiveConvId(previewConversations[0].id);
-      }
-      setLoading(false);
-      return;
-    }
-    fetchConversations();
-  }, [previewConversations, fetchConversations]);
-
-  // Flux SSE temps réel avec déduplication stricte et mise à jour incrémentale
+  // Real-time SSE handler
   const handlePulseEvent = useCallback(
     (event: any) => {
-      if (!event || !event.type) return;
-      if (event.id) {
-        if (processedPulseEventIdsRef.current.has(event.id)) {
-          return;
+      if (!event?.type) return;
+
+      if (event.type === 'CONVERSATION_TYPING' && event.conversationId) {
+        if (event.actorType === 'CUSTOMER') {
+          setTypingByConv((prev) => {
+            if (!event.isTyping) {
+              if (!prev[event.conversationId]) return prev;
+              const next = { ...prev };
+              delete next[event.conversationId];
+              return next;
+            }
+            return {
+              ...prev,
+              [event.conversationId]: {
+                isTyping: true,
+                customerName: event.actorName || undefined,
+                expiresAt: Date.now() + 9000,
+              },
+            };
+          });
         }
+        return;
+      }
+
+      if (event.id) {
+        if (processedPulseEventIdsRef.current.has(event.id)) return;
         processedPulseEventIdsRef.current.add(event.id);
         if (processedPulseEventIdsRef.current.size > 250) {
-          const first = processedPulseEventIdsRef.current.values().next().value;
-          if (first) processedPulseEventIdsRef.current.delete(first);
+          const oldest = processedPulseEventIdsRef.current.values().next().value;
+          if (oldest) processedPulseEventIdsRef.current.delete(oldest);
         }
       }
 
@@ -384,6 +477,16 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
           typeof event.isClientMessage === 'boolean'
             ? event.isClientMessage
             : event.senderType === 'CUSTOMER';
+
+        if (isClientMessage) {
+          setTypingByConv((prev) => {
+            if (!prev[event.conversationId]) return prev;
+            const next = { ...prev };
+            delete next[event.conversationId];
+            return next;
+          });
+        }
+
         const isCurrentlyViewed =
           activeConvIdRef.current === event.conversationId && isThreadActivelyVisibleRef.current;
 
@@ -428,21 +531,27 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
           conversationId: event.conversationId,
           timestamp: Date.now(),
         });
-        // Conserver la conversation en cours de lecture sans voler le focus de l'agent
         fetchConversations(undefined, true);
       } else if (event.type === 'PULSE_CONVERSATION_READ' && event.conversationId) {
         markConversationRead(event.conversationId);
         fetchConversations(undefined, true);
-      } else if (event.type === 'PULSE_CONVERSATION_UPDATED') {
+      } else if (
+        [
+          'PULSE_CONVERSATION_UPDATED',
+          'CONVERSATION_ASSIGNED',
+          'CONVERSATION_REASSIGNED',
+          'CONVERSATION_SHARED',
+          'CONVERSATION_UNASSIGNED',
+          'HELP_REQUESTED',
+        ].includes(event.type)
+      ) {
         fetchConversations(undefined, true);
+        if (event.conversationId && event.conversationId === activeConvIdRef.current) {
+          loadActiveConversationThread(event.conversationId, true);
+        }
       }
     },
-    [
-      fetchConversations,
-      loadActiveConversationThread,
-      markConversationRead,
-      readStorageKey,
-    ]
+    [fetchConversations, loadActiveConversationThread, markConversationRead, readStorageKey]
   );
 
   const handleFullSync = useCallback(async () => {
@@ -454,7 +563,7 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
 
   const sseStatus = previewConversations ? 'connected' : globalSseStatus;
 
-  // Informer le contexte global & marquer la conversation comme lue uniquement lorsque le fil est visible
+  // Global active read suppression
   useEffect(() => {
     if (previewConversations) return;
     if (activeConvId && isThreadActivelyVisible) {
@@ -479,16 +588,13 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     markConversationRead,
   ]);
 
-  // S'abonner au flux Pulse global diffusé par WorkspaceContext
   useEffect(() => {
     if (previewConversations || typeof window === 'undefined') return;
     const onPulseEvent = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       if (detail) handlePulseEvent(detail);
     };
-    const onPulseSync = () => {
-      handleFullSync();
-    };
+    const onPulseSync = () => handleFullSync();
     const onSelectConv = (e: Event) => {
       const convId = (e as CustomEvent).detail?.conversationId;
       if (convId) {
@@ -510,17 +616,87 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     };
   }, [previewConversations, handlePulseEvent, handleFullSync, viewMode]);
 
-  const activeConv = conversations.find((c) => c.id === activeConvId) || conversations[0] || null;
+  const getUnreadCount = useCallback(
+    (conv: AgentConversationItem) => computeConversationUnreadCount(conv, readStore),
+    [readStore]
+  );
 
-  // Modèle enrichi avec le fil de discussion complet
-  const activeConvWithThread = activeConv
+  const unreadCountsMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    conversations.forEach((c) => {
+      map[c.id] = getUnreadCount(c);
+    });
+    return map;
+  }, [conversations, getUnreadCount]);
+
+  const typingBooleanMap = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    Object.entries(typingByConv).forEach(([cid, entry]) => {
+      if (entry.isTyping) map[cid] = true;
+    });
+    return map;
+  }, [typingByConv]);
+
+  const totalUnreadCount = useMemo(
+    () => Object.values(unreadCountsMap).reduce((sum, n) => sum + (n > 0 ? 1 : 0), 0),
+    [unreadCountsMap]
+  );
+
+  const filterCounts = useMemo(() => {
+    let unread = 0;
+    let active = 0;
+    let waiting = 0;
+    let resolved = 0;
+    conversations.forEach((c) => {
+      if ((unreadCountsMap[c.id] || 0) > 0) unread += 1;
+      if (c.status === 'RESOLVED' || c.status === 'CLOSED') resolved += 1;
+      else if (c.status === 'WAITING_CUSTOMER') waiting += 1;
+      else active += 1;
+    });
+    return {
+      all: conversations.length,
+      unread,
+      active,
+      waiting,
+      resolved,
+    };
+  }, [conversations, unreadCountsMap]);
+
+  const filteredConversations = useMemo(() => {
+    return conversations
+      .filter((c) => {
+        const unread = unreadCountsMap[c.id] || 0;
+        return (
+          matchesConversationFilter(c, unread, filterStatus) &&
+          matchesConversationSearch(c, searchTerm)
+        );
+      })
+      .sort((a, b) => getConversationLastTimestamp(b) - getConversationLastTimestamp(a));
+  }, [conversations, unreadCountsMap, filterStatus, searchTerm]);
+
+  const activeConvBase = conversations.find((c) => c.id === activeConvId) || null;
+  const activeConv = activeConvBase
+    ? activeConvDetails && activeConvDetails.id === activeConvBase.id
+      ? { ...activeConvBase, ...activeConvDetails }
+      : activeConvBase
+    : null;
+
+  const activeConvWithThread: AgentConversationItem | null = activeConv
     ? {
         ...activeConv,
-        messages: activeThreadMessages.length > 0 ? activeThreadMessages : (activeConv.messages || []),
+        hasMoreMessages,
+        messages:
+          activeThreadMessages.length > 0 ? activeThreadMessages : activeConv.messages || [],
       }
     : null;
 
-  const handleDrawerSendMessage = async (text: string, internalNote: boolean): Promise<boolean> => {
+  // Send message unified handler (supports text + attachments + replyTo + internalNote)
+  const handleSendUnifiedMessage = async (payload: {
+    content: string;
+    isInternalNote: boolean;
+    attachments?: Array<{ name: string; type: string; size?: number; dataBase64: string }>;
+    replyTo?: ConversationReplyTo | null;
+  }): Promise<boolean> => {
     if (!activeConv || sendingMessage) return false;
     setSendingMessage(true);
     setFeedback(null);
@@ -528,26 +704,16 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     if (previewConversations) {
       const newMsg = {
         id: `preview-msg-${Date.now()}`,
-        senderType: (internalNote ? 'INTERNAL_NOTE' : 'AGENT') as 'INTERNAL_NOTE' | 'AGENT',
-        senderName: user?.firstName ? `${user.firstName} ${user.lastName || ''}` : 'Agent SAV',
-        content: text.trim(),
+        senderType: (payload.isInternalNote ? 'INTERNAL_NOTE' : 'AGENT_REPLY') as
+          | 'INTERNAL_NOTE'
+          | 'AGENT_REPLY',
+        senderName: user?.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : 'Agent SAV',
+        content: payload.content,
+        replyTo: payload.replyTo || null,
         createdAt: new Date().toISOString(),
-        isInternalNote: internalNote,
+        isInternalNote: payload.isInternalNote,
       };
       setActiveThreadMessages((prev) => [...prev, newMsg]);
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === activeConv.id
-            ? {
-                ...c,
-                lastMessage: internalNote ? c.lastMessage : text.trim(),
-                lastMessageAt: newMsg.createdAt,
-                messages: [...(c.messages || []), newMsg],
-              }
-            : c
-        )
-      );
-      markConversationRead(activeConv.id, Date.now());
       setSendingMessage(false);
       return true;
     }
@@ -557,32 +723,30 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
       return false;
     }
 
-    const tempId = `temp-${Date.now()}`;
-    const optimisticMsg = {
-      id: tempId,
-      senderType: (internalNote ? 'INTERNAL_NOTE' : 'AGENT') as any,
-      senderName: user?.firstName ? `${user.firstName} ${user.lastName || ''}` : 'Agent SAV',
-      content: text.trim(),
-      createdAt: new Date().toISOString(),
-      isInternalNote: internalNote,
-    };
-    setActiveThreadMessages((prev) => [...prev, optimisticMsg]);
     try {
-      await agentApi.sendMessage(currentWorkspace.id, activeConv.id, {
-        content: text.trim(),
-        isInternalNote: internalNote,
+      const savedMsg = await agentApi.sendMessage(currentWorkspace.id, activeConv.id, {
+        content: payload.content,
+        isInternalNote: payload.isInternalNote,
+        attachments: payload.attachments,
+        replyTo: payload.replyTo,
       });
+
       markConversationRead(activeConv.id, Date.now());
+      if (savedMsg?.id) {
+        setActiveThreadMessages((prev) =>
+          prev.some((m) => m.id === savedMsg.id) ? prev : [...prev, savedMsg]
+        );
+      }
+
       await Promise.all([
         fetchConversations(activeConv.id, true),
         loadActiveConversationThread(activeConv.id, true),
       ]);
       return true;
     } catch (err: any) {
-      setActiveThreadMessages((prev) => prev.filter((m) => m.id !== tempId));
       setFeedback({
         type: 'error',
-        text: err?.message || "Impossible d'envoyer le message pour le moment.",
+        text: err?.message || "Erreur lors de l'envoi du message.",
       });
       return false;
     } finally {
@@ -590,94 +754,140 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     }
   };
 
-  const filteredConversations = conversations.filter((c) => {
-    const unread = unreadCounts[c.id] ?? 0;
-    return (
-      matchesConversationFilter(c, unread, filterStatus) &&
-      matchesConversationSearch(c, searchTerm)
-    );
-  });
+  const handleDrawerSendMessage = async (
+    text: string,
+    internalNote: boolean,
+    extra?: { replyTo?: ConversationReplyTo | null }
+  ): Promise<boolean> => {
+    return handleSendUnifiedMessage({
+      content: text,
+      isInternalNote: internalNote,
+      replyTo: extra?.replyTo || null,
+    });
+  };
 
-  const handleSendMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!replyText.trim() || !activeConv || !currentWorkspace || sendingMessage) return;
+  const handleSelectConversation = (convId: string) => {
+    setActiveConvId(convId);
+    setIsMobileViewingThread(true);
+    dismissPulseConversationNotifications(convId);
+    const target = conversations.find((c) => c.id === convId);
+    const latestTs = target ? getConversationLastTimestamp(target) : Date.now();
+    markConversationRead(convId, latestTs);
+  };
 
-    setSendingMessage(true);
+  const handleUpdateConvStatus = async (
+    status: 'ACTIVE' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED'
+  ) => {
+    if (!currentWorkspace || !activeConv || collabBusy) return;
+    setCollabBusy(true);
     setFeedback(null);
-    if (previewConversations) {
-      const newMsg = {
-        id: `preview-msg-${Date.now()}`,
-        senderType: (isInternalNote ? 'INTERNAL_NOTE' : 'AGENT') as 'INTERNAL_NOTE' | 'AGENT',
-        senderName: user?.firstName ? `${user.firstName} ${user.lastName || ''}` : 'Agent SAV',
-        content: replyText.trim(),
-        createdAt: new Date().toISOString(),
-        isInternalNote,
-      };
-      setActiveThreadMessages((prev) => [...prev, newMsg]);
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === activeConv.id
-            ? {
-                ...c,
-                lastMessage: replyText.trim(),
-                messages: [...(c.messages || []), newMsg],
-              }
-            : c
-        )
-      );
-      setReplyText('');
-      setFeedback({
-        type: 'success',
-        text: isInternalNote
-          ? 'Note interne enregistrée dans le fil.'
-          : 'Message transmis au client via Zalisk.',
-      });
-      setSendingMessage(false);
-      return;
-    }
-
-    const optimisticMsg = {
-      id: `temp-${Date.now()}`,
-      senderType: (isInternalNote ? 'INTERNAL_NOTE' : 'AGENT') as any,
-      senderName: user?.firstName ? `${user.firstName} ${user.lastName || ''}` : 'Agent SAV',
-      content: replyText.trim(),
-      createdAt: new Date().toISOString(),
-      isInternalNote,
-    };
-    setActiveThreadMessages((prev) => [...prev, optimisticMsg]);
-    setReplyText('');
-
     try {
-      await agentApi.sendMessage(currentWorkspace.id, activeConv.id, {
-        content: optimisticMsg.content,
-        isInternalNote,
-      });
-
-      markConversationRead(activeConv.id, Date.now());
+      await agentApi.updateConversationStatus(currentWorkspace.id, activeConv.id, status);
       await Promise.all([
         fetchConversations(activeConv.id, true),
         loadActiveConversationThread(activeConv.id, true),
       ]);
       setFeedback({
         type: 'success',
-        text: isInternalNote
-          ? 'Note interne confidentielle enregistrée.'
-          : 'Message enregistré sur la plateforme Zalisk.',
+        text:
+          status === 'RESOLVED' || status === 'CLOSED'
+            ? 'Conversation clôturée.'
+            : status === 'WAITING_CUSTOMER'
+            ? 'Conversation marquée en attente client.'
+            : 'Conversation réouverte.',
       });
     } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        text: err.message || "Erreur lors de l'enregistrement du message.",
-      });
+      setFeedback({ type: 'error', text: err?.message || 'Échec de mise à jour du statut.' });
     } finally {
-      setSendingMessage(false);
+      setCollabBusy(false);
+    }
+  };
+
+  const handleReassignSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorkspace || !activeConv || !reassignTargetId || collabBusy) return;
+    setCollabBusy(true);
+    setFeedback(null);
+    try {
+      await agentApi.reassignConversation(currentWorkspace.id, activeConv.id, {
+        newAgentId: reassignTargetId === 'UNASSIGN' ? null : reassignTargetId,
+        reason: reassignReason.trim() || undefined,
+      });
+      setReassignTargetId('');
+      setReassignReason('');
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({ type: 'success', text: 'Attribution mise à jour.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Échec de la réattribution.' });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleShareSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorkspace || !activeConv || !shareTargetId || collabBusy) return;
+    setCollabBusy(true);
+    setFeedback(null);
+    try {
+      await agentApi.shareConversation(currentWorkspace.id, activeConv.id, {
+        targetAgentId: shareTargetId,
+        accessLevel: shareAccessLevel,
+      });
+      setShareTargetId('');
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({ type: 'success', text: 'Conversation partagée.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Échec du partage.' });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleRevokeShare = async (agentId: string) => {
+    if (!currentWorkspace || !activeConv || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      await agentApi.revokeConversationShare(currentWorkspace.id, activeConv.id, agentId);
+      await loadActiveConversationThread(activeConv.id, true);
+      setFeedback({ type: 'success', text: 'Partage révoqué.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Impossible de révoquer.' });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleRequestAssistance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorkspace || !activeConv || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      await agentApi.requestConversationAssistance(currentWorkspace.id, activeConv.id, {
+        message: assistanceNote.trim() || undefined,
+      });
+      setAssistanceNote('');
+      setShowAssistanceForm(false);
+      setFeedback({
+        type: 'success',
+        text: "Demande d'assistance envoyée aux superviseurs.",
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || "Échec de l'envoi." });
+    } finally {
+      setCollabBusy(false);
     }
   };
 
   const handleLinkTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentWorkspace || !activeConv || !ticketTitle.trim() || creatingTicket) return;
-
     setCreatingTicket(true);
     setFeedback(null);
     try {
@@ -686,821 +896,382 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
         priority: ticketPriority,
         category: activeConv.category || 'Général',
       });
-
       setIsLinkTicketModalOpen(false);
       setTicketTitle('');
-      await fetchConversations(activeConv.id);
-      setFeedback({
-        type: 'success',
-        text: 'Nouveau ticket créé et relié à cette conversation avec succès !',
-      });
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({ type: 'success', text: 'Ticket créé et relié à la conversation.' });
     } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        text: err.message || 'Échec de la liaison du ticket.',
-      });
+      setFeedback({ type: 'error', text: err?.message || 'Échec de création du ticket.' });
     } finally {
       setCreatingTicket(false);
     }
   };
 
+  const handleRebalanceQueue = async () => {
+    if (!currentWorkspace || collabBusy) return;
+    setCollabBusy(true);
+    try {
+      const res = await agentApi.rebalanceConversations(currentWorkspace.id);
+      await fetchConversations(undefined, true);
+      setFeedback({
+        type: 'success',
+        text: `${res?.assignedCount ?? 0} conversation(s) réattribuée(s).`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Échec du rééquilibrage.' });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const cannedResponsesList = useMemo(() => {
+    if (
+      Array.isArray(currentWorkspace?.cannedResponses) &&
+      currentWorkspace.cannedResponses.length > 0
+    ) {
+      return currentWorkspace.cannedResponses;
+    }
+    return [
+      {
+        id: 'cr-1',
+        title: 'Prise en charge immédiate',
+        category: 'Accueil',
+        shortcut: '/bonjour',
+        content:
+          "Bonjour ! Votre demande a bien été reçue par notre service client. Nous l'examinons et revenons vers vous très rapidement.",
+      },
+      {
+        id: 'cr-2',
+        title: 'Demande de précision / photo',
+        category: 'Suivi',
+        shortcut: '/details',
+        content:
+          'Pour traiter votre dossier au plus vite, pourriez-vous nous transmettre une photo ou votre numéro de référence ?',
+      },
+      {
+        id: 'cr-3',
+        title: 'Délais de traitement SAV',
+        category: 'Délais',
+        shortcut: '/delais',
+        content:
+          'Nos équipes interviennent sous 24h à 48h ouvrées. Vous serez prévenu dès la mise à jour de votre dossier.',
+      },
+      {
+        id: 'cr-4',
+        title: 'Clôture et résolution',
+        category: 'Clôture',
+        shortcut: '/cloture',
+        content:
+          'Votre demande est désormais résolue. N’hésitez pas à nous écrire si vous avez besoin d’aide supplémentaire.',
+      },
+    ];
+  }, [currentWorkspace?.cannedResponses]);
+
+  const filteredCannedResponses = useMemo(() => {
+    return cannedResponsesList.filter((cr: any) => {
+      if (cannedCategoryFilter !== 'ALL' && cr.category !== cannedCategoryFilter) return false;
+      if (cannedSearchTerm) {
+        const q = cannedSearchTerm.toLowerCase();
+        return (
+          cr.title.toLowerCase().includes(q) ||
+          cr.content.toLowerCase().includes(q) ||
+          (cr.shortcut && cr.shortcut.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    });
+  }, [cannedResponsesList, cannedCategoryFilter, cannedSearchTerm]);
+
+  const cannedCategories = useMemo(() => {
+    const cats = Array.from(new Set(cannedResponsesList.map((c: any) => c.category || 'Général')));
+    return ['ALL', ...cats];
+  }, [cannedResponsesList]);
+
   return (
-    <div className="h-[calc(100dvh-5.5rem)] sm:h-[calc(100dvh-6.5rem)] flex flex-col space-y-3">
-      {/* Barre d'outils compacte (sans en-tête redondant) */}
-      <div className={`flex flex-wrap items-center justify-between gap-2.5 shrink-0 ${
-        isMobileViewingThread ? 'hidden md:flex' : 'flex'
-      }`}>
-        <div className="inline-flex items-center p-0.5 bg-[#F4F3EF] rounded-lg border border-[#E5E4DF] shrink-0">
-          <button
-            type="button"
-            onClick={() => setViewMode('classic')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
-              viewMode === 'classic'
-                ? 'bg-white text-[#0D1B3D] font-semibold shadow-sm'
-                : 'text-slate-600 hover:text-[#0D1B3D]'
-            }`}
+    <div className="flex-1 h-full w-full flex flex-col min-h-0 overflow-hidden bg-white">
+      {/* Barre de mode intégrée vitrée + switch spring Messagerie / Pulse */}
+      <div
+        className={`h-11 px-3 sm:px-4 bg-white/85 backdrop-blur-xl border-b border-[#0D1B3D]/8 items-center justify-between gap-2.5 shrink-0 ${
+          isMobileViewingThread && viewMode === 'classic' ? 'hidden md:flex' : 'flex'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          {/* Switch unifié Messagerie / Pulse avec pilule spring */}
+          <div
+            role="tablist"
+            aria-label="Mode d'affichage des conversations"
+            className="inline-flex items-center p-0.5 rounded-xl bg-[#EAE8E1]/90 border border-[#0D1B3D]/8 shadow-[inset_0_1px_2px_rgba(13,27,61,0.05)]"
           >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>Boîte de réception</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode('pulse');
-              setIsPulseDrawerOpen(false);
-            }}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
-              viewMode === 'pulse'
-                ? 'bg-white text-[#0D1B3D] font-semibold shadow-sm'
-                : 'text-slate-600 hover:text-[#0D1B3D]'
-            }`}
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>Constellation Pulse</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'classic'}
+              onClick={() => setViewMode('classic')}
+              className={`relative px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors active:scale-[0.97] cursor-pointer ${
+                viewMode === 'classic'
+                  ? 'text-white'
+                  : 'text-slate-600 hover:text-[#0D1B3D]'
+              }`}
+            >
+              {viewMode === 'classic' && (
+                <motion.span
+                  layoutId="zalisk-conv-mode-pill"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0.01 }
+                      : { type: 'spring', bounce: 0.06, duration: 0.32 }
+                  }
+                  className="absolute inset-0 rounded-lg bg-[#0D1B3D] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_2px_6px_-2px_rgba(13,27,61,0.4)]"
+                />
+              )}
+              <MessageSquare className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Messagerie</span>
+              {totalUnreadCount > 0 && (
+                <span
+                  className={`relative z-10 px-1.5 rounded-full text-[10px] font-bold tabular-nums ${
+                    viewMode === 'classic'
+                      ? 'bg-[#22C55E] text-white'
+                      : 'bg-[#22C55E]/15 text-emerald-700'
+                  }`}
+                >
+                  {totalUnreadCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'pulse'}
+              onClick={() => setViewMode('pulse')}
+              className={`relative px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors active:scale-[0.97] cursor-pointer ${
+                viewMode === 'pulse'
+                  ? 'text-white'
+                  : 'text-slate-600 hover:text-[#0D1B3D]'
+              }`}
+            >
+              {viewMode === 'pulse' && (
+                <motion.span
+                  layoutId="zalisk-conv-mode-pill"
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0.01 }
+                      : { type: 'spring', bounce: 0.06, duration: 0.32 }
+                  }
+                  className="absolute inset-0 rounded-lg bg-[#0D1B3D] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_2px_6px_-2px_rgba(13,27,61,0.4)]"
+                />
+              )}
+              <Layers className="relative z-10 w-3.5 h-3.5" />
+              <span className="relative z-10">Pulse</span>
+            </button>
+          </div>
+
+          <span className="hidden sm:inline text-xs text-slate-500 tabular-nums">
+            {conversations.length} dossier{conversations.length > 1 ? 's' : ''}
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!previewConversations && (
-            <div
-              className="px-2.5 h-8 rounded-lg text-[11px] font-medium flex items-center gap-1.5 border border-[#E5E4DF] bg-white text-slate-600"
-              title={
+        {/* Statut temps réel SSE + Synchronisation */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1.5 text-slate-600">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
                 sseStatus === 'connected'
-                  ? 'Connecté au flux temps réel'
+                  ? 'bg-emerald-500 animate-pulse'
                   : sseStatus === 'connecting'
-                  ? 'Connexion en cours...'
-                  : 'Hors ligne'
-              }
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  sseStatus === 'connected'
-                    ? 'bg-[#22C55E]'
-                    : sseStatus === 'connecting'
-                    ? 'bg-amber-500'
-                    : 'bg-slate-300'
-                }`}
-              />
-              <span className="hidden sm:inline">
-                {sseStatus === 'connected'
-                  ? 'Flux temps réel'
-                  : sseStatus === 'connecting'
-                  ? 'Connexion…'
-                  : 'Hors ligne'}
-              </span>
-            </div>
-          )}
-
-          {currentWorkspace?.slug && (
-            <Link
-              href={`/entreprises/${currentWorkspace.slug}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3 h-8 rounded-lg bg-white hover:bg-[#F4F3EF] text-[#0D1B3D] border border-[#E5E4DF] text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-              title="Ouvrir le guichet SAV public"
-            >
-              <span>Guichet public</span>
-              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-            </Link>
-          )}
+                  ? 'bg-amber-500'
+                  : 'bg-slate-400'
+              }`}
+            />
+            <span className="hidden sm:inline">
+              {sseStatus === 'connected'
+                ? 'Temps réel actif'
+                : sseStatus === 'connecting'
+                ? 'Connexion…'
+                : 'Hors ligne'}
+            </span>
+          </div>
 
           <button
             type="button"
-            onClick={() => fetchConversations()}
-            className="w-8 h-8 rounded-lg bg-white hover:bg-[#F4F3EF] text-slate-600 border border-[#E5E4DF] cursor-pointer flex items-center justify-center transition-colors"
+            onClick={() => handleFullSync()}
             title="Actualiser les conversations"
             aria-label="Actualiser les conversations"
+            className="h-7 w-7 rounded-md border border-[#E5E4DF] bg-white text-slate-600 hover:text-[#0D1B3D] hover:bg-[#FAFAF8] flex items-center justify-center cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#0D1B3D]' : ''}`} />
+            <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      {viewMode === 'pulse' ? (
-        /* ========================================================= */
-        /* VUE CONSTELLATION PULSE 3D (Plein espace + Drawer overlay) */
-        /* ========================================================= */
-        <Surface
-          variant="panel"
-          className="flex-1 min-h-0 relative rounded-xl overflow-hidden border border-[#E5E4DF] bg-[#FAFAF8]"
-        >
-          <PulseConstellationCanvas
-            conversations={conversations}
-            unreadCounts={unreadCounts}
-            activeConversationId={activeConvId}
-            onSelectConversation={(id) => {
-              setActiveConvId(id);
-              const selected = conversations.find((c) => c.id === id);
-              markConversationRead(id, selected ? getConversationLastTimestamp(selected) : Date.now());
-            }}
-            onOpenConversation={(id) => {
-              setActiveConvId(id);
-              setIsPulseDrawerOpen(true);
-              const selected = conversations.find((c) => c.id === id);
-              markConversationRead(id, selected ? getConversationLastTimestamp(selected) : Date.now());
-            }}
-            pulseEvent={pulseEvent}
-            newNodeEvent={newNodeEvent}
-            searchTerm={searchTerm}
-            onSearchTermChange={setSearchTerm}
-            statusFilter={filterStatus}
-            onStatusFilterChange={setFilterStatus}
-            isDrawerOpen={isPulseDrawerOpen && Boolean(activeConvWithThread)}
-            onResetFilters={() => {
-              setSearchTerm('');
-              setFilterStatus('ALL');
-            }}
-          />
+      {/* Corps plein écran continu : Messagerie 3 zones OU Pulse */}
+      <div className="flex-1 min-h-0 w-full flex overflow-hidden relative bg-white">
+        {viewMode === 'pulse' ? (
+          <div className="w-full h-full relative">
+            <PulseConstellationCanvas
+              conversations={conversations}
+              unreadCounts={unreadCountsMap}
+              typingMap={typingBooleanMap}
+              activeConversationId={activeConvId}
+              onSelectConversation={(cid) => {
+                setActiveConvId(cid);
+              }}
+              onOpenConversation={(cid) => {
+                handleSelectConversation(cid);
+                setIsPulseDrawerOpen(true);
+              }}
+              pulseEvent={pulseEvent}
+              newNodeEvent={newNodeEvent}
+              searchTerm={searchTerm}
+              onSearchTermChange={setSearchTerm}
+              statusFilter={filterStatus}
+              onStatusFilterChange={setFilterStatus}
+              isDrawerOpen={isPulseDrawerOpen}
+              onResetFilters={() => {
+                setSearchTerm('');
+                setFilterStatus('ALL');
+              }}
+            />
 
-          <PulseConversationDrawer
-            conversation={activeConvWithThread}
-            isOpen={isPulseDrawerOpen && Boolean(activeConvWithThread)}
-            onClose={() => setIsPulseDrawerOpen(false)}
-            onSendMessage={handleDrawerSendMessage}
-            sendingMessage={sendingMessage}
-            loadingThread={loadingThread}
-            feedback={feedback}
-            onDismissFeedback={() => setFeedback(null)}
-            cannedResponses={cannedResponsesList}
-            onOpenLinkTicketModal={() => setIsLinkTicketModalOpen(true)}
-          />
-        </Surface>
-      ) : (
-        /* ========================================================= */
-        /* VUE CLASSIQUE : COCKPIT DE MESSAGERIE DUAL-PANE (2 Volets) */
-        /* ========================================================= */
-        <div className="flex-1 flex flex-col md:flex-row gap-3 min-h-0 overflow-hidden">
-          {/* VOLET 1 : Liste des files (sobre, filets #E5E4DF, zéro empilement de badges) */}
-          <Surface
-            variant="panel"
-            className={`w-full md:w-[310px] lg:w-[330px] flex flex-col min-h-0 overflow-hidden shrink-0 rounded-xl border border-[#E5E4DF] ${
-              isMobileViewingThread ? 'hidden md:flex' : 'flex'
-            }`}
-          >
-            <div className="p-3 border-b border-[#E5E4DF] space-y-3 shrink-0 bg-white">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Rechercher client, contact, #ticket…"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full h-9 pl-9 pr-3 bg-[#FAFAF8] border border-[#E5E4DF] rounded-lg text-xs focus:outline-none focus:border-[#0D1B3D] text-[#0D1B3D] placeholder:text-slate-400"
-                />
-              </div>
-
-              <div className="flex items-center gap-3.5 overflow-x-auto overscroll-contain scrollbar-none -mb-3 border-b border-transparent text-xs">
-                {[
-                  { id: 'ALL', label: 'Toutes' },
-                  { id: 'UNREAD', label: 'Non lues' },
-                  { id: 'ACTIVE', label: 'En cours' },
-                  { id: 'WAITING_CUSTOMER', label: 'Attente' },
-                  { id: 'RESOLVED', label: 'Résolues' },
-                ].map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setFilterStatus(st.id)}
-                    className={`pb-2.5 border-b-2 text-xs transition-colors cursor-pointer whitespace-nowrap ${
-                      filterStatus === st.id
-                        ? 'border-[#0D1B3D] text-[#0D1B3D] font-semibold'
-                        : 'border-transparent text-slate-500 hover:text-[#0D1B3D] font-medium'
-                    }`}
-                  >
-                    {st.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-[#F0EFEA]">
-              {loading ? (
-                <div className="p-8 text-center text-xs text-slate-400">
-                  <RefreshCw className="w-5 h-5 animate-spin text-[#0D1B3D] mx-auto mb-2" />
-                  <span>Chargement des conversations…</span>
-                </div>
-              ) : filteredConversations.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400 space-y-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#F4F3EF] flex items-center justify-center mx-auto text-slate-400">
-                    <MessageSquare className="w-5 h-5" />
-                  </div>
-                  <p className="font-medium text-slate-500">Aucune conversation trouvée.</p>
-                  {currentWorkspace?.slug && (
-                    <Link
-                      href={`/entreprises/${currentWorkspace.slug}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-[#FAFAF8] text-[#0D1B3D] text-xs font-medium border border-[#E5E4DF] transition-colors cursor-pointer"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Ouvrir le guichet public</span>
-                    </Link>
-                  )}
-                </div>
-              ) : (
-                filteredConversations.map((conv) => {
-                  const isSelected = activeConv?.id === conv.id;
-                  const unread = unreadCounts[conv.id] ?? 0;
-                  const previewText = getConversationPreview(conv) || 'Nouvelle conversation';
-                  const statusLabel =
-                    conv.status === 'RESOLVED' || conv.status === 'CLOSED'
-                      ? 'Résolue'
-                      : conv.status === 'WAITING_CUSTOMER'
-                      ? 'Attente client'
-                      : conv.status === 'OPEN'
-                      ? 'À assigner'
-                      : 'En cours';
-
-                  return (
-                    <button
-                      key={conv.id}
-                      type="button"
-                      onClick={() => {
-                        setActiveConvId(conv.id);
-                        setIsMobileViewingThread(true);
-                        markConversationRead(conv.id, getConversationLastTimestamp(conv));
-                      }}
-                      className={`w-full relative text-left px-3.5 py-3 transition-colors cursor-pointer flex items-start gap-3 ${
-                        isSelected ? 'bg-[#FAFAF8]' : 'bg-white hover:bg-[#FAFAF8]/60'
-                      }`}
-                    >
-                      {isSelected && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-[#0D1B3D]"
-                        />
-                      )}
-
-                      <div className="relative shrink-0 mt-0.5">
-                        <div
-                          className={`w-9 h-9 rounded-lg font-bold text-xs flex items-center justify-center ${
-                            isSelected
-                              ? 'bg-[#0D1B3D] text-white'
-                              : 'bg-[#F4F3EF] text-[#0D1B3D]'
-                          }`}
-                        >
-                          {conv.customerName.charAt(0).toUpperCase()}
-                        </div>
-                        <span
-                          className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-white ${
-                            conv.status === 'RESOLVED' || conv.status === 'CLOSED'
-                              ? 'bg-slate-300'
-                              : conv.status === 'WAITING_CUSTOMER'
-                              ? 'bg-amber-400'
-                              : 'bg-[#22C55E]'
-                          }`}
-                        />
-                      </div>
-
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <h4 className={`text-[13px] truncate ${unread > 0 ? 'font-bold text-[#0D1B3D]' : 'font-semibold text-[#0D1B3D]'}`}>
-                            {conv.customerName}
-                          </h4>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {unread > 0 && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-[#22C55E] text-white text-[10px] font-bold tabular-nums leading-none">
-                                {unread > 99 ? '99+' : unread}
-                              </span>
-                            )}
-                            <span className="text-[11px] text-slate-400 tabular-nums">
-                              {conv.lastMessageAt
-                                ? new Date(conv.lastMessageAt).toLocaleTimeString('fr-FR', {
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })
-                                : ''}
-                            </span>
-                          </div>
-                        </div>
-
-                        <p className="text-xs text-slate-500 line-clamp-1">
-                          {previewText}
-                        </p>
-
-                        <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-400">
-                          <span className="truncate">
-                            {statusLabel}
-                            {conv.category ? ` · ${conv.category}` : ''}
-                            {` · ${getAssignedAgentDisplayName(conv.assignedAgent) || 'Non assigné'}`}
-                          </span>
-                          {conv.ticket && (
-                            <span className="font-mono text-slate-600 font-medium shrink-0 ml-2">
-                              {conv.ticket.reference}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </Surface>
-
-          {/* VOLET 2 : Fil de discussion central (Canvas Lin #FAFAF8 + Blanc + Midnight Navy) */}
-          <Surface
-            variant="panel"
-            className={`flex-1 flex flex-col min-h-0 overflow-hidden rounded-xl border border-[#E5E4DF] relative ${
-              !isMobileViewingThread ? 'hidden md:flex' : 'flex'
-            }`}
-          >
-            {activeConv ? (
-              <>
-                <div className="px-4 h-14 border-b border-[#E5E4DF] bg-white flex items-center justify-between shrink-0 z-10">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => setIsMobileViewingThread(false)}
-                      className="md:hidden w-9 h-9 -ml-1.5 text-slate-600 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 touch-manipulation"
-                      title="Retour à la liste"
-                      aria-label="Retour à la liste des conversations"
-                    >
-                      <ArrowLeft className="w-5 h-5" />
-                    </button>
-
-                    <div className="w-8 h-8 rounded-lg bg-[#0D1B3D] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                      {activeConv.customerName.charAt(0).toUpperCase()}
-                    </div>
-
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-bold text-[#0D1B3D] truncate">
-                          {activeConv.customerName}
-                        </h3>
-                        <span className="text-[11px] text-slate-400 shrink-0 hidden sm:inline">
-                          · Guichet Web
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 truncate flex items-center gap-1.5">
-                        {activeConv.customerPhone && (
-                          <span className="font-mono text-slate-600">{activeConv.customerPhone}</span>
-                        )}
-                        {activeConv.customerEmail && (
-                          <span className="hidden sm:inline">· {activeConv.customerEmail}</span>
-                        )}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <StatusPill status={activeConv.status} size="sm" />
-
-                    <button
-                      type="button"
-                      onClick={() => setIsCustomerPanelOpen(!isCustomerPanelOpen)}
-                      className={`h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer border shrink-0 ${
-                        isCustomerPanelOpen
-                          ? 'bg-[#F4F3EF] text-[#0D1B3D] border-[#0D1B3D]/25 font-semibold'
-                          : 'bg-white text-slate-600 border-[#E5E4DF] hover:text-[#0D1B3D]'
-                      }`}
-                      title="Fiche client"
-                      aria-label="Afficher ou masquer la fiche client"
-                    >
-                      <FolderKanban className="w-3.5 h-3.5 text-slate-400" />
-                      <span className="hidden sm:inline">Dossier</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Notification alert dans le fil */}
-                {feedback && (
-                  <div
-                    className={`px-3 sm:px-4 py-2 text-xs font-semibold flex items-center justify-between ${
-                      feedback.type === 'success'
-                        ? 'bg-emerald-50 text-emerald-800 border-b border-emerald-100'
-                        : 'bg-rose-50 text-rose-800 border-b border-rose-100'
-                    }`}
-                  >
-                    <span>{feedback.text}</span>
-                    <button onClick={() => setFeedback(null)} className="p-1 cursor-pointer">
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-
-                {/* Fil des messages sur Canvas Lin #FAFAF8 */}
-                <div
-                  ref={threadScrollContainerRef}
-                  className="flex-1 p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-3.5 bg-[#FAFAF8]"
-                >
-                  {loadingThread && activeThreadMessages.length === 0 ? (
-                    <div className="py-16 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
-                      <RefreshCw className="w-4 h-4 animate-spin text-[#0D1B3D]" />
-                      <span>Chargement des messages…</span>
-                    </div>
-                  ) : activeThreadMessages && activeThreadMessages.length > 0 ? (
-                    activeThreadMessages.map((m) => {
-                      if (m.isInternalNote) {
-                        return (
-                          <div key={m.id} className="conversation-bubble flex justify-center my-2">
-                            <div className="w-full max-w-xl p-3 rounded-lg bg-[#FDF8EC] border border-[#F2E2B8] border-l-[3px] border-l-amber-600 text-amber-950 space-y-1">
-                              <div className="flex items-center justify-between text-[11px] font-semibold text-amber-900">
-                                <span className="flex items-center gap-1.5">
-                                  <Lock className="w-3 h-3 text-amber-700" />
-                                  <span>Note interne · {m.senderName || 'Équipe SAV'}</span>
-                                </span>
-                                <span className="text-[11px] text-amber-700/75 tabular-nums font-normal">
-                                  {new Date(m.createdAt).toLocaleTimeString('fr-FR', {
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </span>
-                              </div>
-                              <p className="text-xs leading-relaxed whitespace-pre-wrap">{m.content}</p>
-                            </div>
-                          </div>
-                        );
-                      }
-
-                      const isCustomer = m.senderType === 'CUSTOMER';
-                      const isAi = m.senderType === 'AI';
-
-                      return (
-                        <div
-                          key={m.id}
-                          className={`conversation-bubble flex flex-col ${isCustomer ? 'items-start' : 'items-end'}`}
-                        >
-                          <div className="flex items-center gap-1.5 mb-1 text-[11px] text-slate-400 px-1">
-                            {isAi && <Bot className="w-3 h-3 text-slate-500" />}
-                            <span>{m.senderName || (isCustomer ? 'Client' : 'Agent SAV')}</span>
-                            <span>·</span>
-                            <span className="tabular-nums">
-                              {new Date(m.createdAt).toLocaleTimeString('fr-FR', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </span>
-                          </div>
-
-                          <div
-                            className={`max-w-[85%] sm:max-w-[70%] px-4 py-2.5 rounded-xl text-[13px] leading-relaxed ${
-                              isCustomer
-                                ? 'bg-white text-[#0D1B3D] rounded-bl-sm border border-[#E5E4DF]'
-                                : isAi
-                                ? 'bg-[#F4F3EF] text-[#0D1B3D] rounded-br-sm border border-[#E5E4DF]'
-                                : 'bg-[#0D1B3D] text-white rounded-br-sm'
-                            }`}
-                          >
-                            {m.content && <p className="whitespace-pre-line">{m.content}</p>}
-                            {Array.isArray(m.attachments) && m.attachments.length > 0 && (
-                              <div className={`${m.content ? 'mt-2.5' : ''} space-y-2`}>
-                                {m.attachments.map((att: any) =>
-                                  att.isImage && att.url ? (
-                                    <a
-                                      key={att.id || att.fileName}
-                                      href={att.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="block rounded-lg overflow-hidden border border-[#E5E4DF] max-w-[240px]"
-                                    >
-                                      <img
-                                        src={att.url}
-                                        alt={att.name || 'Pièce jointe'}
-                                        className="w-full h-auto max-h-48 object-cover"
-                                      />
-                                    </a>
-                                  ) : (
-                                    <a
-                                      key={att.id || att.fileName}
-                                      href={att.url || '#'}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${
-                                        isCustomer || isAi
-                                          ? 'bg-[#FAFAF8] text-[#0D1B3D] border-[#E5E4DF] hover:bg-[#F4F3EF]'
-                                          : 'bg-white/10 text-white border-white/20 hover:bg-white/15'
-                                      }`}
-                                    >
-                                      <Paperclip className="w-3.5 h-3.5 shrink-0" />
-                                      <span className="truncate">{att.name || 'Document joint'}</span>
-                                    </a>
-                                  )
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="py-16 text-center text-xs text-slate-400">
-                      Aucun message consigné pour cette conversation.
-                    </div>
-                  )}
-                  <div ref={threadEndRef} />
-                </div>
-
-                {/* Formulaire de réponse sobre */}
-                <form
-                  onSubmit={handleSendMessage}
-                  className={`p-3 sm:p-4 border-t border-[#E5E4DF] space-y-2 shrink-0 ${
-                    isInternalNote ? 'bg-[#FFFCF5]' : 'bg-white'
-                  }`}
-                  style={{
-                    paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))',
-                  }}
-                >
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setIsInternalNote(false)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                          !isInternalNote
-                            ? 'bg-[#F4F3EF] text-[#0D1B3D] font-semibold'
-                            : 'text-slate-500 hover:text-[#0D1B3D]'
-                        }`}
-                      >
-                        Réponse client
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setIsInternalNote(true)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer ${
-                          isInternalNote
-                            ? 'bg-amber-100 text-amber-950 font-semibold'
-                            : 'text-slate-500 hover:text-[#0D1B3D]'
-                        }`}
-                      >
-                        <Lock className="w-3 h-3" />
-                        <span>Note interne</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {isInternalNote && (
-                        <span className="text-[11px] font-medium text-amber-800 hidden sm:inline">
-                          Non visible par le client
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setIsCannedResponsesModalOpen(true)}
-                        className="px-2.5 py-1 rounded-md text-xs font-medium text-slate-600 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                        title="Insérer une réponse type enregistrée"
-                      >
-                        <Zap className="w-3.5 h-3.5 text-slate-400" />
-                        <span className="hidden sm:inline">Réponses types</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={replyText}
-                      onChange={(e) => setReplyText(e.target.value)}
-                      placeholder={
-                        isInternalNote
-                          ? "Ajouter une note confidentielle pour l'équipe…"
-                          : 'Écrire une réponse au client…'
-                      }
-                      className={`w-full pl-3.5 pr-12 py-2.5 text-base sm:text-xs rounded-lg focus:outline-none transition-colors ${
-                        isInternalNote
-                          ? 'bg-white border border-amber-300 text-amber-950 focus:border-amber-600'
-                          : 'bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D] focus:border-[#0D1B3D] focus:bg-white'
-                      }`}
-                    />
-                    <button
-                      type="submit"
-                      disabled={!replyText.trim() || sendingMessage}
-                      className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-md text-white disabled:opacity-30 transition-all cursor-pointer flex items-center justify-center ${
-                        isInternalNote ? 'bg-amber-700 hover:bg-amber-800' : 'bg-[#0D1B3D] hover:bg-[#152C61]'
-                      }`}
-                      title={isInternalNote ? 'Enregistrer la note interne' : 'Envoyer le message'}
-                      aria-label="Envoyer"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </form>
-
-                {/* Volet mobile / tablette Fiche Client */}
-                {isCustomerPanelOpen && (
-                  <div className="xl:hidden absolute inset-0 sm:inset-y-0 sm:left-auto sm:right-0 sm:w-80 bg-white border-l border-[#E5E4DF] p-5 flex flex-col justify-between shadow-2xl z-30 overscroll-contain">
-                    <div className="space-y-5 overflow-y-auto">
-                      <div className="flex items-center justify-between border-b border-[#E5E4DF] pb-3">
-                        <span className="text-xs font-bold text-[#0D1B3D]">Fiche client</span>
-                        <button
-                          type="button"
-                          onClick={() => setIsCustomerPanelOpen(false)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] cursor-pointer"
-                          aria-label="Fermer la fiche client"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      <div className="space-y-1">
-                        <h4 className="text-sm font-bold text-[#0D1B3D]">{activeConv.customerName}</h4>
-                        <p className="text-xs text-slate-600 font-mono">
-                          {activeConv.customerPhone || 'Numéro non renseigné'}
-                        </p>
-                        {activeConv.customerEmail && (
-                          <p className="text-xs text-slate-500">{activeConv.customerEmail}</p>
-                        )}
-                      </div>
-
-                      <div className="pt-4 border-t border-[#E5E4DF] space-y-1.5 text-xs">
-                        <span className="text-xs font-medium text-slate-400 block">Responsable</span>
-                        <div className="flex items-center gap-2 text-[#0D1B3D] font-semibold">
-                          <UserCheck className="w-3.5 h-3.5 text-slate-400" />
-                          <span>
-                            {getAssignedAgentDisplayName(activeConv.assignedAgent) || 'Non assigné'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="pt-4 border-t border-[#E5E4DF] space-y-2">
-                        <span className="text-xs font-medium text-slate-400 block">Ticket lié</span>
-                        {activeConv.ticket ? (
-                          <Link
-                            href={`/app/tickets?ticketId=${activeConv.ticket.id}`}
-                            className="p-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] block space-y-1 hover:border-[#0D1B3D]/30 transition-colors"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-mono text-xs font-bold text-[#0D1B3D]">
-                                {activeConv.ticket.reference}
-                              </span>
-                              <span className="text-[11px] font-medium text-slate-500">
-                                {activeConv.ticket.status}
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-700 font-medium">{activeConv.ticket.title}</p>
-                          </Link>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setIsLinkTicketModalOpen(true)}
-                            className="w-full h-9 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#FAFAF8] text-xs font-medium text-[#0D1B3D] flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Créer un ticket</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="pt-4 border-t border-[#E5E4DF]">
-                      <Link
-                        href="/app/tickets"
-                        className="w-full h-9 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-xs font-semibold text-white transition-colors flex items-center justify-center gap-2"
-                      >
-                        <span>Tous les tickets</span>
-                      </Link>
-                    </div>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3 bg-[#FAFAF8]">
-                <div className="w-12 h-12 rounded-xl bg-white text-slate-400 flex items-center justify-center border border-[#E5E4DF]">
-                  <MessageSquare className="w-5 h-5" />
-                </div>
-                <div className="max-w-xs space-y-1">
-                  <h3 className="text-sm font-bold text-[#0D1B3D]">
-                    Sélectionnez une conversation
-                  </h3>
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    Choisissez un échange dans la file à gauche pour répondre au client.
-                  </p>
-                </div>
-                {currentWorkspace?.slug && (
-                  <Link
-                    href={`/entreprises/${currentWorkspace.slug}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3.5 h-9 rounded-lg bg-white hover:bg-[#F4F3EF] border border-[#E5E4DF] text-[#0D1B3D] text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <span>Ouvrir le guichet public</span>
-                    <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-                  </Link>
-                )}
-              </div>
-            )}
-          </Surface>
-
-          {/* VOLET 3 : Fiche Client & Continuité (filets 1px #E5E4DF, zéro boîtes vertes) */}
-          {activeConv && isCustomerPanelOpen && (
-            <Surface
-              variant="panel"
-              className="hidden xl:flex w-[280px] rounded-xl border border-[#E5E4DF] p-4 flex-col justify-between shrink-0 overflow-hidden"
+            <PulseConversationDrawer
+              conversation={activeConvWithThread}
+              isOpen={isPulseDrawerOpen}
+              onClose={() => setIsPulseDrawerOpen(false)}
+              onSendMessage={handleDrawerSendMessage}
+              sendingMessage={sendingMessage}
+              loadingThread={loadingThread}
+              feedback={feedback}
+              onDismissFeedback={() => setFeedback(null)}
+              cannedResponses={cannedResponsesList}
+              onOpenLinkTicketModal={() => setIsLinkTicketModalOpen(true)}
+              onSwitchToClassic={(cid) => {
+                setActiveConvId(cid);
+                setIsPulseDrawerOpen(false);
+                setIsMobileViewingThread(true);
+                setViewMode('classic');
+              }}
+              customerTyping={Boolean(activeConvId && typingByConv[activeConvId]?.isTyping)}
+              onTypingChange={(typing) => {
+                if (activeConvId) emitAgentTyping(activeConvId, typing);
+              }}
+            />
+          </div>
+        ) : (
+          <div className="flex w-full h-full min-h-0">
+            {/* Zone A : Liste des conversations */}
+            <div
+              className={`w-full md:w-[288px] lg:w-[310px] xl:w-[336px] 2xl:w-[360px] shrink-0 h-full min-h-0 ${
+                isMobileViewingThread ? 'hidden md:block' : 'block'
+              }`}
             >
-              <div className="space-y-5 overflow-y-auto">
-                <div className="flex items-center justify-between border-b border-[#E5E4DF] pb-3">
-                  <span className="text-xs font-bold text-[#0D1B3D]">Fiche client</span>
-                  <button
-                    type="button"
-                    onClick={() => setIsCustomerPanelOpen(false)}
-                    className="p-1 rounded-md text-slate-400 hover:text-[#0D1B3D] transition-colors cursor-pointer"
-                    title="Masquer le volet"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+              <ConversationListPane
+                conversations={filteredConversations}
+                activeConvId={activeConvId}
+                loading={loading}
+                searchTerm={searchTerm}
+                onSearchTermChange={setSearchTerm}
+                filterStatus={filterStatus}
+                onFilterStatusChange={setFilterStatus}
+                convScope={convScope}
+                onConvScopeChange={setConvScope}
+                isSupervisor={isSupervisor}
+                rebalancing={collabBusy}
+                onRebalanceQueue={handleRebalanceQueue}
+                getUnreadCount={getUnreadCount}
+                onSelectConversation={handleSelectConversation}
+                onMarkUnread={markConversationUnread}
+                typingConversations={typingByConv}
+                totalCountByFilter={filterCounts}
+              />
+            </div>
 
-                <div className="space-y-1">
-                  <h4 className="text-sm font-bold text-[#0D1B3D]">{activeConv.customerName}</h4>
-                  <p className="text-xs text-slate-600 font-mono">
-                    {activeConv.customerPhone || 'Numéro non renseigné'}
-                  </p>
-                  {activeConv.customerEmail && (
-                    <p className="text-xs text-slate-500">{activeConv.customerEmail}</p>
-                  )}
-                </div>
+            {/* Zone B : Fil de discussion central dominant + Zone C rétractable */}
+            <div
+              className={`flex-1 min-w-0 h-full min-h-0 flex ${
+                isMobileViewingThread ? 'flex' : 'hidden md:flex'
+              }`}
+            >
+              <ConversationThreadPane
+                conversation={activeConvWithThread}
+                loadingDetails={loadingThread}
+                loadingOlderMessages={loadingOlderMessages}
+                onLoadOlderMessages={handleLoadOlderMessages}
+                onBackMobile={() => setIsMobileViewingThread(false)}
+                onOpenPulseForConv={() => {
+                  setViewMode('pulse');
+                  if (activeConvId) setIsPulseDrawerOpen(true);
+                }}
+                showContextDrawer={isContextDrawerOpen}
+                onToggleContextDrawer={() => setIsContextDrawerOpen((v) => !v)}
+                onUpdateStatus={handleUpdateConvStatus}
+                onMarkUnread={() => activeConvId && markConversationUnread(activeConvId)}
+                onSendMessage={handleSendUnifiedMessage}
+                sendingMessage={sendingMessage}
+                customerTyping={
+                  activeConvId && typingByConv[activeConvId]?.isTyping
+                    ? typingByConv[activeConvId]
+                    : { isTyping: false }
+                }
+                onTypingChange={(typing) => {
+                  if (activeConvId) emitAgentTyping(activeConvId, typing);
+                }}
+                onOpenCannedModal={() => setIsCannedResponsesModalOpen(true)}
+                injectedCannedSnippet={injectedCannedSnippet}
+                sendFeedback={feedback}
+                onDismissFeedback={() => setFeedback(null)}
+              />
 
-                <div className="pt-4 border-t border-[#E5E4DF] space-y-1.5 text-xs">
-                  <span className="text-xs font-medium text-slate-400 block">Responsable</span>
-                  <div className="flex items-center gap-2 font-semibold text-[#0D1B3D]">
-                    <UserCheck className="w-3.5 h-3.5 text-slate-400" />
-                    <span>
-                      {getAssignedAgentDisplayName(activeConv.assignedAgent) || 'Non assigné'}
-                    </span>
-                  </div>
-                </div>
+              {/* Zone C : Dossier contextuel client */}
+              <ConversationContextDrawer
+                conversation={activeConvWithThread}
+                details={activeConvDetails}
+                isOpen={isContextDrawerOpen}
+                onClose={() => setIsContextDrawerOpen(false)}
+                isSupervisor={isSupervisor}
+                currentUserId={user?.id}
+                teamMembers={teamMembers}
+                reassignTargetId={reassignTargetId}
+                onReassignTargetChange={setReassignTargetId}
+                reassignReason={reassignReason}
+                onReassignReasonChange={setReassignReason}
+                reassigning={collabBusy}
+                onReassignSubmit={handleReassignSubmit}
+                shareTargetId={shareTargetId}
+                onShareTargetChange={setShareTargetId}
+                shareAccessLevel={shareAccessLevel}
+                onShareAccessLevelChange={setShareAccessLevel}
+                sharingConv={collabBusy}
+                onShareSubmit={handleShareSubmit}
+                onRevokeShare={handleRevokeShare}
+                showAssistanceForm={showAssistanceForm}
+                onToggleAssistanceForm={setShowAssistanceForm}
+                assistanceNote={assistanceNote}
+                onAssistanceNoteChange={setAssistanceNote}
+                requestingAssistance={collabBusy}
+                onRequestAssistanceSubmit={handleRequestAssistance}
+                onOpenLinkTicketModal={() => setIsLinkTicketModalOpen(true)}
+              />
+            </div>
+          </div>
+        )}
+      </div>
 
-                <div className="pt-4 border-t border-[#E5E4DF] space-y-2">
-                  <span className="text-xs font-medium text-slate-400 block">Ticket lié</span>
-                  {activeConv.ticket ? (
-                    <Link
-                      href={`/app/tickets?ticketId=${activeConv.ticket.id}`}
-                      className="p-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] block space-y-1 hover:border-[#0D1B3D]/30 transition-colors"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs font-bold text-[#0D1B3D]">
-                          {activeConv.ticket.reference}
-                        </span>
-                        <span className="text-[11px] font-medium text-slate-500">
-                          {activeConv.ticket.status}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-700 font-medium">{activeConv.ticket.title}</p>
-                      <span className="text-[11px] text-slate-500 flex items-center gap-1 pt-0.5">
-                        <span>Consulter le dossier</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </span>
-                    </Link>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setIsLinkTicketModalOpen(true)}
-                      className="w-full h-9 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#FAFAF8] text-xs font-medium text-[#0D1B3D] flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Créer un ticket</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-[#E5E4DF]">
-                <Link
-                  href="/app/tickets"
-                  className="w-full h-9 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-xs font-semibold text-white transition-colors flex items-center justify-center"
-                >
-                  <span>Tous les tickets</span>
-                </Link>
-              </div>
-            </Surface>
-          )}
-        </div>
-      )}
-
-      {/* ========================================================= */}
-      {/* MODAL : CRÉER UN TICKET DEPUIS LA CONVERSATION             */}
-      {/* ========================================================= */}
+      {/* Modal : Créer un ticket depuis la conversation */}
       {isLinkTicketModalOpen && activeConv && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-[#E5E4DF]">
+            <div className="flex items-center justify-between border-b border-[#E5E4DF] pb-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Créer un ticket de suivi</h3>
-                <p className="text-xs text-slate-500">Pour le client {activeConv.customerName}</p>
+                <h3 className="text-sm font-bold text-[#0D1B3D]">Créer un ticket de suivi</h3>
+                <p className="text-xs text-slate-500">Client · {activeConv.customerName}</p>
               </div>
               <button
+                type="button"
                 onClick={() => setIsLinkTicketModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1508,27 +1279,27 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
 
             <form onSubmit={handleLinkTicket} className="space-y-4">
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
+                <label className="text-xs font-semibold text-[#0D1B3D] block mb-1">
                   Objet du ticket *
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="Ex: Réclamation litige livraison colis #ZD-920"
+                  placeholder="Ex: Suivi livraison #ZD-920"
                   value={ticketTitle}
                   onChange={(e) => setTicketTitle(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  className="w-full h-9 px-3 rounded-xl border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:border-[#0D1B3D] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
+                <label className="text-xs font-semibold text-[#0D1B3D] block mb-1">
                   Priorité *
                 </label>
                 <select
                   value={ticketPriority}
                   onChange={(e) => setTicketPriority(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none cursor-pointer"
+                  className="w-full h-9 px-3 rounded-xl border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:border-[#0D1B3D] focus:outline-none cursor-pointer"
                 >
                   <option value="LOW">Basse</option>
                   <option value="MEDIUM">Moyenne</option>
@@ -1537,20 +1308,20 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
                 </select>
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E5E4DF]">
                 <button
                   type="button"
                   onClick={() => setIsLinkTicketModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:bg-[#F4F3EF] cursor-pointer"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={creatingTicket}
-                  className="px-4 py-2 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  {creatingTicket ? 'Création...' : 'Créer et relier'}
+                  {creatingTicket ? 'Création…' : 'Créer et relier'}
                 </button>
               </div>
             </form>
@@ -1558,112 +1329,92 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
         </div>
       )}
 
-      {/* Canned Responses Modal */}
+      {/* Modal : Réponses types */}
       {isCannedResponsesModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0D1B3D]/35 backdrop-blur-sm">
-          <div className="bg-white rounded-xl max-w-xl w-full p-5 shadow-2xl border border-[#E5E4DF] flex flex-col max-h-[85vh]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#E5E4DF] shrink-0">
-              <div>
-                <h3 className="text-sm font-bold text-[#0D1B3D]">Réponses enregistrées</h3>
-                <p className="text-xs text-slate-500">
-                  Cliquez sur un modèle pour l&apos;insérer dans la zone de saisie.
-                </p>
+        <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[82vh] flex flex-col overflow-hidden shadow-2xl border border-[#E5E4DF]">
+            <div className="px-5 py-3.5 border-b border-[#E5E4DF] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Zap className="w-4 h-4 text-amber-600" />
+                <h3 className="text-sm font-bold text-[#0D1B3D]">Réponses rapides</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsCannedResponsesModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Search & Category filter */}
-            <div className="py-3.5 space-y-2.5 shrink-0">
+            <div className="p-4 border-b border-[#E5E4DF] space-y-2.5">
               <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  placeholder="Rechercher par titre, mot-clé ou raccourci..."
+                  autoFocus
                   value={cannedSearchTerm}
                   onChange={(e) => setCannedSearchTerm(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-slate-800"
-                  autoFocus
+                  placeholder="Rechercher par titre, texte ou /raccourci…"
+                  className="w-full h-9 pl-9 pr-3 rounded-xl bg-[#FAFAF8] border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:border-[#0D1B3D] focus:outline-none"
                 />
               </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-1">
-                {[
-                  { id: 'ALL', label: 'Toutes' },
-                  { id: 'Accueil', label: 'Accueil' },
-                  { id: 'Informations générales', label: 'Infos' },
-                  { id: 'Suivi des demandes', label: 'Suivi' },
-                  { id: 'Délais de traitement', label: 'Délais' },
-                  { id: 'Réclamations', label: 'Réclamations' },
-                  { id: 'Clôture de conversation', label: 'Clôture' },
-                ].map((cat) => (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {cannedCategories.map((cat) => (
                   <button
-                    key={cat.id}
+                    key={cat}
                     type="button"
-                    onClick={() => setCannedCategoryFilter(cat.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all cursor-pointer whitespace-nowrap ${
-                      cannedCategoryFilter === cat.id
-                        ? 'bg-[#0D1B3D] text-white shadow-sm'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    onClick={() => setCannedCategoryFilter(cat)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                      cannedCategoryFilter === cat
+                        ? 'bg-[#0D1B3D] text-white'
+                        : 'bg-[#F4F3EF] text-slate-600 hover:text-[#0D1B3D]'
                     }`}
                   >
-                    {cat.label}
+                    {cat === 'ALL' ? 'Toutes' : cat}
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* List */}
-            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 min-h-[220px]">
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
               {filteredCannedResponses.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-400">
-                  Aucune réponse trouvée pour cette recherche.
-                </div>
+                <p className="text-center text-xs text-slate-400 py-8">
+                  Aucun modèle ne correspond à votre recherche.
+                </p>
               ) : (
                 filteredCannedResponses.map((cr: any) => (
-                    <div
-                      key={cr.id}
-                      onClick={() => handleSelectCanned(cr.content)}
-                      className="p-3.5 rounded-lg border border-[#E5E4DF] hover:border-[#0D1B3D]/30 hover:bg-[#FAFAF8] transition-colors cursor-pointer group text-left"
-                    >
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-[#0D1B3D]">
-                            {cr.title}
-                          </span>
-                          <span className="text-[11px] text-slate-400">
-                            · {cr.category}
-                          </span>
-                        </div>
-                        {cr.shortcut && (
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#F4F3EF] text-slate-600 border border-[#E5E4DF]">
-                            {cr.shortcut}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed">
-                        {cr.content}
-                      </p>
+                  <button
+                    key={cr.id}
+                    type="button"
+                    onClick={() => {
+                      setInjectedCannedSnippet({ id: Date.now(), text: cr.content });
+                      setIsCannedResponsesModalOpen(false);
+                    }}
+                    className="w-full text-left p-3 rounded-xl border border-[#E5E4DF] hover:border-[#0D1B3D]/40 hover:bg-[#FAFAF8] transition-colors cursor-pointer space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0D1B3D]">{cr.title}</span>
+                      {cr.shortcut && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#F4F3EF] font-mono text-[10px] text-slate-600">
+                          {cr.shortcut}
+                        </span>
+                      )}
                     </div>
+                    <p className="text-xs text-slate-500 line-clamp-2">{cr.content}</p>
+                  </button>
                 ))
               )}
             </div>
 
-            {/* Footer */}
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 shrink-0">
-              <span>{filteredCannedResponses.length} modèle(s) disponible(s)</span>
+            <div className="px-5 py-3 bg-[#FAFAF8] border-t border-[#E5E4DF] flex items-center justify-between text-[11px] text-slate-500">
+              <span>{filteredCannedResponses.length} modèle(s)</span>
               <Link
                 href="/app/settings?tab=canned"
                 onClick={() => setIsCannedResponsesModalOpen(false)}
-                className="text-emerald-700 font-bold hover:underline flex items-center gap-1"
+                className="font-semibold text-[#0D1B3D] hover:underline"
               >
-                <span>Configurer les réponses dans Paramètres</span>
-                <ChevronRight className="w-3 h-3" />
+                Gérer les modèles →
               </Link>
             </div>
           </div>
@@ -1672,5 +1423,3 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     </div>
   );
 }
-
-export default ConversationsView;

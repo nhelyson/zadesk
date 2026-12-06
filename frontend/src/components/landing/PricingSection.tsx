@@ -93,7 +93,7 @@ export const PricingSection: React.FC = () => {
       features: [
         { label: "Équipe", value: "1 agent connecté (propriétaire)" },
         { label: "Points SAV", value: "1 établissement principal" },
-        { label: "Canal", value: "Espace public & messagerie web directe Zadesk" },
+        { label: "Canal", value: "Espace public & messagerie web directe Zalisk" },
         { label: "Accès client", value: "Chat instantané sans compte ni application requise" },
         { label: "Inbox", value: "Boîte partagée & historique des échanges" },
         { label: "Attribution", value: "Attribution manuelle des conversations" },
@@ -116,7 +116,7 @@ export const PricingSection: React.FC = () => {
       features: [
         { label: "Équipe", value: "1 à 2 agents connectés" },
         { label: "Points SAV", value: "1 établissement principal" },
-        { label: "Canal", value: "Espace public & messagerie web directe Zadesk" },
+        { label: "Canal", value: "Espace public & messagerie web directe Zalisk" },
         { label: "Accès client", value: "Chat instantané sans compte ni application requise" },
         { label: "Inbox", value: "Boîte partagée & historique des échanges unifié" },
         { label: "Routage", value: "Routage intelligent des demandes par compétences" },
@@ -141,7 +141,7 @@ export const PricingSection: React.FC = () => {
       features: [
         { label: "Équipe", value: "Jusqu'à 5 agents avec rôles spécialisés" },
         { label: "Points SAV", value: "Gestion multi-établissements (jusqu'à 3 agences)" },
-        { label: "Canal", value: "Messagerie Zadesk haute disponibilité" },
+        { label: "Canal", value: "Messagerie Zalisk haute disponibilité" },
         { label: "Routage", value: "Routage intelligent et prioritaire par compétences" },
         { label: "Pilotage", value: "Mesure d'activité et charge des agents en temps réel" },
         { label: "IA Métier", value: "IA connectée aux documents & catalogue (En préparation)" },
@@ -158,7 +158,7 @@ export const PricingSection: React.FC = () => {
       ref={sectionRef}
       id="tarifs"
       data-nav-theme="light"
-      aria-label="Tarifs Zadesk"
+      aria-label="Tarifs Zalisk"
       className="scroll-mt-16 relative w-full bg-[#FBFBFC] text-[#0D1B3D] py-24 sm:py-32 lg:py-36 border-t border-slate-200/70"
     >
       <div className="max-w-7xl mx-auto px-6 sm:px-10 lg:px-16">
@@ -167,14 +167,6 @@ export const PricingSection: React.FC = () => {
         {/* 1. EN-TÊTE ÉDITORIAL & LIEN VERS LA GRILLE COMPLÈTE           */}
         {/* ============================================================ */}
         <div ref={headlineRef} className="pb-14 sm:pb-18 lg:pb-20">
-          
-          {/* Label discret épuré */}
-          <div className="mb-4">
-            <span className="font-mono text-[11px] sm:text-xs font-bold uppercase tracking-[0.18em] text-emerald-700 block">
-              Tarifs &amp; Abonnements
-            </span>
-          </div>
-
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-end">
             
             {/* Monumental Title */}

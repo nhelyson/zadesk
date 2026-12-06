@@ -43,6 +43,8 @@ export default function RegisterPage() {
     tempToken: string;
     email: string;
     purpose: "REGISTRATION";
+    devCode?: string;
+    infoMessage?: string;
   } | null>(null);
 
   // Selected commercial plan from URL or storage
@@ -229,6 +231,8 @@ export default function RegisterPage() {
           tempToken: res.tempToken,
           email: res.email || formData.email.trim(),
           purpose: "REGISTRATION",
+          devCode: res.devCode,
+          infoMessage: res.devCode ? undefined : res.message,
         });
       } else if (res.user) {
         setSuccessMsg(`Compte créé avec succès. Bienvenue ${res.user.firstName || ""}.`);
@@ -296,6 +300,8 @@ export default function RegisterPage() {
                 email={otpChallenge.email}
                 tempToken={otpChallenge.tempToken}
                 purpose={otpChallenge.purpose}
+                initialDevCode={otpChallenge.devCode}
+                initialInfoMsg={otpChallenge.infoMessage}
                 onSuccess={handleOtpSuccess}
                 onBack={() => setOtpChallenge(null)}
               />
@@ -590,6 +596,8 @@ export default function RegisterPage() {
                       email={otpChallenge.email}
                       tempToken={otpChallenge.tempToken}
                       purpose={otpChallenge.purpose}
+                      initialDevCode={otpChallenge.devCode}
+                      initialInfoMsg={otpChallenge.infoMessage}
                       onSuccess={handleOtpSuccess}
                       onBack={() => setOtpChallenge(null)}
                     />
@@ -785,7 +793,7 @@ export default function RegisterPage() {
                             >
                               Confidentialité
                             </Link>{" "}
-                            de Zadesk.
+                            de Zalisk.
                           </span>
                         </label>
                       </div>
@@ -803,7 +811,7 @@ export default function RegisterPage() {
                           </>
                         ) : (
                           <>
-                            <span>Créer mon espace Zadesk</span>
+                            <span>Créer mon espace Zalisk</span>
                             <ArrowRight className="w-3.5 h-3.5 opacity-80" />
                           </>
                         )}
@@ -818,10 +826,10 @@ export default function RegisterPage() {
           </div>
         </main>
 
-        {/* Footer sobre Zadesk */}
+        {/* Footer sobre Zalisk */}
         <footer className="w-full max-w-7xl mx-auto px-8 xl:px-12 py-5 text-xs text-slate-400 flex items-center justify-between border-t border-slate-200/60">
           <div className="flex items-center gap-2">
-            <span>© {new Date().getFullYear()} Zadesk</span>
+            <span>© {new Date().getFullYear()} Zalisk</span>
             <span>•</span>
             <Link href="#" className="hover:text-slate-700 transition-colors underline-offset-2 hover:underline">
               Conditions d&apos;utilisation
@@ -832,7 +840,7 @@ export default function RegisterPage() {
             </Link>
           </div>
           <div className="text-[11px] text-slate-400 font-mono">
-            Zadesk · Plateforme Relation Client
+            Zalisk · Plateforme Relation Client
           </div>
         </footer>
 

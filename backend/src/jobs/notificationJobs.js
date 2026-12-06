@@ -6,6 +6,7 @@ export const NOTIFICATION_JOB_TYPES = {
   AGENT_ALERT: "notification:agent_alert",
   CUSTOMER_REPLY_ALERT: "notification:customer_reply_alert",
   AGENT_MESSAGE_ALERT: "notification:agent_message_alert",
+  CONVERSATION_COLLABORATION_ALERT: "notification:conversation_collaboration_alert",
 };
 
 /**
@@ -106,6 +107,46 @@ export async function dispatchAgentMessageAlertJob({
     },
     {
       jobId: `agent-msg-${messageId}`,
+      attempts: 2,
+      backoff: { type: "exponential", delay: 1500 },
+    }
+  );
+}
+
+/**
+ * Notify targeted collaborators for assignment, reassignment, sharing, help request, or unassigned queue alerts.
+ */
+export async function dispatchConversationCollaborationAlertJob({
+  workspaceId,
+  conversationId,
+  eventType,
+  targetUserIds = [],
+  actorName = "Système Zalisk",
+  customerName = "Client",
+  reason = "",
+}) {
+  if (!workspaceId || !conversationId || !eventType || !Array.isArray(targetUserIds) || targetUserIds.length === 0) {
+    return { success: false };
+  }
+
+  const cleanTargets = [...new Set(targetUserIds.filter(Boolean))];
+  if (cleanTargets.length === 0) return { success: false };
+
+  return queueManager.addJob(
+    QUEUE_NAMES.NOTIFICATIONS,
+    NOTIFICATION_JOB_TYPES.CONVERSATION_COLLABORATION_ALERT,
+    {
+      workspaceId,
+      conversationId,
+      eventType,
+      targetUserIds: cleanTargets,
+      actorName,
+      customerName,
+      reason: String(reason || "").slice(0, 200),
+      enqueuedAt: new Date().toISOString(),
+    },
+    {
+      jobId: `conv-collab-${conversationId}-${String(eventType).toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`,
       attempts: 2,
       backoff: { type: "exponential", delay: 1500 },
     }

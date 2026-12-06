@@ -7,8 +7,28 @@ import {
 } from "../services/publicCompanyService.js";
 import { sendSuccess, sendError } from "../utils/response.js";
 import { prisma } from "../lib/prisma.js";
-import { publishPulseEvent, PULSE_EVENT_TYPES } from "../services/pulseEventService.js";
+import {
+  publishPulseEvent,
+  publishPulseTypingEvent,
+  streamPublicChatEvents,
+  PULSE_EVENT_TYPES,
+} from "../services/pulseEventService.js";
+import {
+  notifyConversationEvent,
+  NOTIFICATION_TYPES,
+} from "../services/notificationService.js";
+import {
+  setCustomerTyping,
+  getPublicConversationTyping,
+} from "../services/typingService.js";
 import { dispatchAgentMessageAlertJob } from "../jobs/notificationJobs.js";
+import { invalidateWorkspaceDataCache } from "../services/workspaceService.js";
+import { assignConversation, runWithWorkspaceAssignmentLock } from "../services/assignmentEngine.js";
+import {
+  recordWorkspaceActivitySafe,
+  triggerAuditRelayAsync,
+  AUDIT_ACTIONS,
+} from "../services/activityAuditService.js";
 import {
   getPublicVapidKey,
   upsertPushSubscription,
@@ -104,7 +124,7 @@ export async function getCompanyProfile(req, res, next) {
 export async function sendPublicChatMessage(req, res, next) {
   try {
     const { slug } = req.params;
-    const { message, attachments, conversationId, customerName, customerPhone, customerEmail } = req.body;
+    const { message, attachments, replyTo, conversationId, customerName, customerPhone, customerEmail } = req.body;
     const clientToken = req.headers["x-conversation-token"];
 
     const cleanMessage = typeof message === "string" ? message.trim() : "";
@@ -134,6 +154,7 @@ export async function sendPublicChatMessage(req, res, next) {
     let conversation = null;
     let isNewConversation = false;
     let sessionToken = clientToken;
+    let assignmentResult = null;
 
     if (conversationId) {
       conversation = await prisma.conversation.findFirst({
@@ -157,47 +178,64 @@ export async function sendPublicChatMessage(req, res, next) {
       const tokenHash = hashToken(rawToken);
       sessionToken = rawToken;
 
-      // Look for an assigned agent (available agent with active membership or active owner)
-      const primaryAgent = await prisma.agentProfile.findFirst({
-        where: {
-          workspaceId: workspace.id,
-          availability: "AVAILABLE",
-          user: {
-            memberships: {
-              some: {
-                workspaceId: workspace.id,
-                status: "ACTIVE",
-              },
-            },
+      const createdRes = await runWithWorkspaceAssignmentLock(workspace.id, null, async (tx) => {
+        const created = await tx.conversation.create({
+          data: {
+            workspaceId: workspace.id,
+            customerName: (customerName || "Visiteur Web").trim(),
+            customerPhone: customerPhone?.trim() || null,
+            customerEmail: customerEmail?.trim() || null,
+            category: workspace.category || "Assistance SAV",
+            channel: "PORTAL",
+            status: "ACTIVE",
+            assignedAgentId: null,
+            publicTokenHash: tokenHash,
+            lastMessageAt: new Date(),
           },
-        },
-        select: { userId: true },
-      });
+        });
 
-      const fallbackOwner = primaryAgent?.userId
-        ? null
-        : await prisma.membership.findFirst({
-            where: { workspaceId: workspace.id, role: "OWNER", status: "ACTIVE" },
-            select: { userId: true },
-          });
-
-      const assignedAgentId = primaryAgent?.userId || fallbackOwner?.userId || null;
-
-      conversation = await prisma.conversation.create({
-        data: {
+        await recordWorkspaceActivitySafe(tx, {
           workspaceId: workspace.id,
-          customerName: (customerName || "Visiteur Web").trim(),
-          customerPhone: customerPhone?.trim() || null,
-          customerEmail: customerEmail?.trim() || null,
-          category: workspace.category || "Assistance SAV",
-          channel: "PORTAL",
-          status: "ACTIVE",
-          assignedAgentId,
-          publicTokenHash: tokenHash,
-          lastMessageAt: new Date(),
-        },
+          userId: null,
+          actorType: "SYSTEM",
+          category: "CONVERSATION",
+          action: AUDIT_ACTIONS.CONVERSATION_CREATED,
+          entityType: "CONVERSATION",
+          entityId: created.id,
+          severity: "INFO",
+          retentionClass: "OPERATIONAL",
+          source: "PUBLIC_PORTAL",
+          newValue: { status: "ACTIVE", channel: "PORTAL" },
+          details: {
+            customerName: created.customerName,
+            category: created.category,
+            channel: "PORTAL",
+          },
+          triggerRelay: false,
+        });
+
+        const assignRes = await assignConversation({
+          conversationId: created.id,
+          workspaceId: workspace.id,
+          category: created.category,
+          reason: "AUTO_PUBLIC_PORTAL",
+          tx,
+        });
+
+        return {
+          conversation: {
+            ...created,
+            assignedAgentId: assignRes.agentId || null,
+          },
+          assignmentResult: assignRes,
+        };
       });
+
+      conversation = createdRes.conversation;
+      assignmentResult = createdRes.assignmentResult;
+      triggerAuditRelayAsync(workspace.id);
     } else {
+      const previousStatus = conversation.status;
       const updateData = {
         lastMessageAt: new Date(),
         status: "ACTIVE",
@@ -216,6 +254,24 @@ export async function sendPublicChatMessage(req, res, next) {
         where: { id: conversation.id },
         data: updateData,
       });
+
+      if (previousStatus === "RESOLVED" || previousStatus === "CLOSED") {
+        await recordWorkspaceActivitySafe(prisma, {
+          workspaceId: workspace.id,
+          userId: null,
+          actorType: "SYSTEM",
+          category: "CONVERSATION",
+          action: AUDIT_ACTIONS.CONVERSATION_STATUS_CHANGED,
+          entityType: "CONVERSATION",
+          entityId: conversation.id,
+          severity: "INFO",
+          retentionClass: "OPERATIONAL",
+          source: "PUBLIC_PORTAL",
+          previousValue: { status: previousStatus },
+          newValue: { status: "ACTIVE" },
+          details: { customerName: conversation.customerName, reason: "CUSTOMER_REOPENED" },
+        });
+      }
     }
 
     // Save uploaded attachments safely on disk before creating message
@@ -228,7 +284,7 @@ export async function sendPublicChatMessage(req, res, next) {
       }
     }
 
-    const encodedContent = encodeMessageWithAttachments(cleanMessage, savedAttachments);
+    const encodedContent = encodeMessageWithAttachments(cleanMessage, savedAttachments, replyTo);
     const buildPublicAttachmentUrl = (fileName) => {
       const base = `/api/public/companies/${encodeURIComponent(workspace.slug)}/chat/${conversation.id}/attachments/${encodeURIComponent(fileName)}`;
       return sessionToken ? `${base}?token=${encodeURIComponent(sessionToken)}` : base;
@@ -246,6 +302,17 @@ export async function sendPublicChatMessage(req, res, next) {
       },
     });
 
+    // Clear ephemeral customer typing immediately when message is persisted
+    await setCustomerTyping({ conversationId: conversation.id, isTyping: false }).catch(() => {});
+    publishPulseTypingEvent(workspace.id, {
+      conversationId: conversation.id,
+      actorType: "CUSTOMER",
+      actorId: conversation.id,
+      actorName: conversation.customerName,
+      isTyping: false,
+      assignedAgentId: conversation.assignedAgentId,
+    }).catch(() => {});
+
     const previewText = cleanMessage
       ? cleanMessage.slice(0, 100)
       : `📎 ${savedAttachments.length} pièce(s) jointe(s)`;
@@ -258,10 +325,35 @@ export async function sendPublicChatMessage(req, res, next) {
         customerName: conversation.customerName,
         category: conversation.category,
         assignedAgentId: conversation.assignedAgentId,
+        assignedAgentName: assignmentResult?.agentName || null,
         isClientMessage: true,
         contentPreview: previewText,
         status: conversation.status,
       });
+
+      if (conversation.assignedAgentId) {
+        await publishPulseEvent(workspace.id, {
+          type: PULSE_EVENT_TYPES.CONVERSATION_ASSIGNED,
+          conversationId: conversation.id,
+          customerName: conversation.customerName,
+          category: conversation.category,
+          assignedAgentId: conversation.assignedAgentId,
+          assignedAgentName: assignmentResult?.agentName || null,
+          isAutoAssigned: true,
+          status: conversation.status,
+        });
+      } else {
+        await publishPulseEvent(workspace.id, {
+          type: PULSE_EVENT_TYPES.CONVERSATION_UNASSIGNED,
+          conversationId: conversation.id,
+          customerName: conversation.customerName,
+          category: conversation.category,
+          assignedAgentId: null,
+          reason: assignmentResult?.reason || "NO_ONLINE_AVAILABLE_AGENTS",
+          contentPreview: previewText,
+          status: conversation.status,
+        });
+      }
     }
 
     await publishPulseEvent(workspace.id, {
@@ -279,6 +371,27 @@ export async function sendPublicChatMessage(req, res, next) {
       status: conversation.status,
     });
 
+    // Persister les notifications globales dédupliquées (sans doublon entre création et 1er message)
+    if (isNewConversation) {
+      notifyConversationEvent(workspace.id, {
+        eventType: conversation.assignedAgentId
+          ? NOTIFICATION_TYPES.CONVERSATION_CREATED
+          : NOTIFICATION_TYPES.CONVERSATION_UNASSIGNED,
+        conversation,
+        actorName: conversation.customerName,
+        preview: previewText,
+        assignedAgentName: assignmentResult?.agentName || null,
+      }).catch(() => {});
+    } else {
+      notifyConversationEvent(workspace.id, {
+        eventType: NOTIFICATION_TYPES.CONVERSATION_MESSAGE,
+        conversation,
+        actorName: conversation.customerName,
+        preview: previewText,
+        messageId: savedMessage.id,
+      }).catch(() => {});
+    }
+
     dispatchAgentMessageAlertJob({
       workspaceId: workspace.id,
       conversationId: conversation.id,
@@ -288,6 +401,8 @@ export async function sendPublicChatMessage(req, res, next) {
       contentPreview: previewText,
       isNewConversation,
     }).catch(() => {});
+
+    invalidateWorkspaceDataCache(workspace.id).catch(() => {});
 
     return sendSuccess(
       res,
@@ -301,6 +416,7 @@ export async function sendPublicChatMessage(req, res, next) {
           senderName: savedMessage.senderName,
           content: parsedSaved.content,
           attachments: parsedSaved.attachments,
+          replyTo: parsedSaved.replyTo || null,
           createdAt: savedMessage.createdAt,
         },
       },
@@ -389,8 +505,11 @@ export async function getPublicChatMessages(req, res, next) {
         ...m,
         content: parsed.content,
         attachments: parsed.attachments,
+        replyTo: parsed.replyTo || null,
       };
     });
+
+    const typing = await getPublicConversationTyping(conversationId);
 
     return sendSuccess(res, {
       conversation: {
@@ -402,6 +521,7 @@ export async function getPublicChatMessages(req, res, next) {
         assignedAgent: conversation.assignedAgent,
       },
       messages: hydratedMessages,
+      typing,
     });
   } catch (error) {
     next(error);
@@ -480,7 +600,14 @@ async function authorizePublicConversation(slug, conversationId, clientToken) {
 
   const conversation = await prisma.conversation.findFirst({
     where: { id: conversationId, workspaceId: workspace.id },
-    select: { id: true, workspaceId: true, publicTokenHash: true, customerEmail: true },
+    select: {
+      id: true,
+      workspaceId: true,
+      publicTokenHash: true,
+      customerEmail: true,
+      customerName: true,
+      assignedAgentId: true,
+    },
   });
   if (!conversation) {
     return { error: "Session de conversation introuvable.", status: 404 };
@@ -491,6 +618,66 @@ async function authorizePublicConversation(slug, conversationId, clientToken) {
   }
 
   return { workspace, conversation };
+}
+
+/**
+ * POST /api/public/companies/:slug/chat/:conversationId/typing
+ * Body: { isTyping: boolean }
+ */
+export async function postPublicChatTyping(req, res, next) {
+  try {
+    const { slug, conversationId } = req.params;
+    const clientToken = req.headers["x-conversation-token"];
+    const { isTyping } = req.body || {};
+
+    const auth = await authorizePublicConversation(slug, conversationId, clientToken);
+    if (auth.error) {
+      return sendError(res, auth.error, auth.status);
+    }
+
+    const active = Boolean(isTyping);
+    await setCustomerTyping({
+      conversationId: auth.conversation.id,
+      customerName: auth.conversation.customerName || "Client",
+      isTyping: active,
+    });
+
+    publishPulseTypingEvent(auth.workspace.id, {
+      conversationId: auth.conversation.id,
+      actorType: "CUSTOMER",
+      actorId: auth.conversation.id,
+      actorName: auth.conversation.customerName || "Client",
+      isTyping: active,
+      assignedAgentId: auth.conversation.assignedAgentId || null,
+    }).catch(() => {});
+
+    return sendSuccess(res, { isTyping: active });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/public/companies/:slug/chat/:conversationId/stream?token=...
+ */
+export async function streamPublicChat(req, res, next) {
+  try {
+    const { slug, conversationId } = req.params;
+    const clientToken = req.query?.token || req.headers["x-conversation-token"];
+
+    const auth = await authorizePublicConversation(slug, conversationId, clientToken);
+    if (auth.error) {
+      return sendError(res, auth.error, auth.status);
+    }
+
+    const initialTyping = await getPublicConversationTyping(auth.conversation.id);
+    await streamPublicChatEvents(req, res, {
+      conversationId: auth.conversation.id,
+      initialTyping,
+    });
+  } catch (error) {
+    next(error);
+  }
 }
 
 export async function getPublicPushVapidKey(req, res, next) {
@@ -571,6 +758,8 @@ export async function savePublicNotificationEmail(req, res, next) {
       where: { id: auth.conversation.id },
       data: { customerEmail: rawEmail },
     });
+
+    invalidateWorkspaceDataCache(auth.workspace.id).catch(() => {});
 
     return sendSuccess(res, { emailSaved: true }, "Vous serez averti par email dès qu'un conseiller répondra.");
   } catch (error) {

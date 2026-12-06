@@ -14,7 +14,7 @@ export function PublicFooter() {
               <Logo isDark size="md" />
             </Link>
             <p className="text-slate-400 text-xs sm:text-sm max-w-sm leading-relaxed">
-              Zadesk est le portail centralisé des services après-vente au Congo. Trouvez en un clic les canaux officiels et vérifiés (WhatsApp, téléphone, email) pour contacter le SAV des entreprises.
+              Zalisk est le portail centralisé des services après-vente au Congo. Trouvez en un clic les canaux officiels et vérifiés (WhatsApp, téléphone, email) pour contacter le SAV des entreprises.
             </p>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs">
               <span>🇨🇬 Développé pour la République du Congo</span>
@@ -61,7 +61,7 @@ export function PublicFooter() {
               Espace Entreprise
             </h4>
             <p className="text-xs text-slate-400 mb-3 leading-relaxed">
-              Vous êtes une entreprise ? Rejoignez Zadesk pour gérer votre SAV omnicanal, IA & WhatsApp.
+              Vous êtes une entreprise ? Rejoignez Zalisk pour gérer votre SAV omnicanal, IA & WhatsApp.
             </p>
             <Link
               href="/app"
@@ -75,7 +75,7 @@ export function PublicFooter() {
 
         {/* Bottom Bar */}
         <div className="pt-8 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
-          <p>© {new Date().getFullYear()} Zadesk. Tous droits réservés.</p>
+          <p>© {new Date().getFullYear()} Zalisk. Tous droits réservés.</p>
           <div className="flex items-center gap-4">
             <span className="inline-flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
