@@ -1,6 +1,5 @@
-import React from 'react';
-import { AppDashboardView } from '@/components/workspace/AppDashboardView';
+import { redirect } from 'next/navigation';
 
-export default function WorkspaceDashboardPage() {
-  return <AppDashboardView />;
+export default function WorkspaceHomeRedirectPage() {
+  redirect('/app/conversations');
 }

@@ -297,120 +297,165 @@ body {
 }
 
 /* =========================================================================
-   ZALISK WORKSPACE — SPATIAL DEPTH, APPLE TRANSLUCENT CHROME & TACTILE CRAFT
+   ZALISK WORKSPACE — OPERATIONAL EDITORIAL SYSTEM (MODERN SAAS)
    ========================================================================= */
 
-/* Architectural warm ivory canvas with ultra-subtle spatial depth light */
+/* Architectural warm ivory canvas — flat, calm, zero decorative blobs */
 .zalisk-canvas {
-  background-color: #F4F3EE;
-  background-image:
-    radial-gradient(900px circle at 12% -8%, rgba(13, 27, 61, 0.042), transparent 55%),
-    radial-gradient(760px circle at 92% 4%, rgba(34, 197, 94, 0.032), transparent 50%);
+  background-color: #FAFAF8;
 }
 
-/* Translucent floating Topbar & Toolbar chrome (content passes softly underneath) */
+/* Crisp Topbar & Toolbar surface */
 .zalisk-chrome-glass {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border-bottom: 1px solid rgba(13, 27, 61, 0.068);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid #E5E4DF;
 }
 
-/* Architectural Alabaster Sidebar & Outer Shell Frame (Linear Light / Attio / Front) */
+/* Warm Alabaster Sidebar Rail (Attio / Linear inspired, Zalisk palette) */
 .zalisk-sidebar-alabaster {
-  background-color: #F1F0EA;
+  background-color: #F5F4F0;
 }
 
-/* Elevated Workspace Sheet framed by the inverted curved sidebar corner */
+/* Main Workspace Canvas */
 .zalisk-workspace-sheet {
-  background-color: #FAF9F6;
-  background-image:
-    radial-gradient(880px circle at 10% -6%, rgba(13, 27, 61, 0.028), transparent 52%),
-    radial-gradient(720px circle at 94% 4%, rgba(34, 197, 94, 0.024), transparent 48%);
-  box-shadow:
-    -2px 0 18px -12px rgba(13, 27, 61, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  background-color: #FAFAF8;
 }
 
 /* Structural Sidebar Monolith — Deep Zalisk Midnight Navy (kept for dark contexts) */
 .zalisk-sidebar-monolith {
-  background: linear-gradient(180deg, #0D1B3D 0%, #0A1633 65%, #081229 100%);
+  background: #0D1B3D;
   border-right: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 6px 0 24px -16px rgba(6, 11, 24, 0.45);
 }
 
-/* Structural Sidebar material — slightly denser translucent surface to anchor navigation */
+/* Pulse 2D Constellation Canvas subtle dot-grid */
+.zalisk-pulse-dot-grid {
+  background-color: #FAFAF8;
+  background-image: radial-gradient(#D8D8D2 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+@keyframes zaliskPulseRing {
+  0% {
+    transform: scale(1);
+    opacity: 0.48;
+  }
+  70% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.zalisk-pulse-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: zaliskPulseRing 2.8s cubic-bezier(0.2, 0, 0, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zalisk-pulse-ring {
+    animation: none;
+  }
+}
+
+/* Structural Sidebar material */
 .zalisk-sidebar-material {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(24px) saturate(170%);
-  -webkit-backdrop-filter: blur(24px) saturate(170%);
-  border-right: 1px solid rgba(13, 27, 61, 0.08);
-  box-shadow:
-    inset -1px 0 0 rgba(255, 255, 255, 0.85),
-    6px 0 24px -18px rgba(13, 27, 61, 0.10);
+  background: #F5F4F0;
+  border-right: 1px solid #E5E4DF;
 }
 
-/* Weightless elevated Workspace card / table surface (layered soft shadow + specular top edge) */
+/* Flat Architectural Workspace Surface — crisp 1px hairline, zero heavy shadow */
 .zalisk-surface {
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid rgba(13, 27, 61, 0.075);
-  box-shadow:
-    0 1px 2px rgba(13, 27, 61, 0.04),
-    0 10px 28px -16px rgba(13, 27, 61, 0.10),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  background: #FFFFFF;
+  border: 1px solid #E5E4DF;
+  box-shadow: 0 1px 2px rgba(13, 27, 61, 0.025);
 }
 
 .zalisk-surface-interactive {
   transition:
-    transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 240ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 180ms ease;
+    border-color 140ms ease,
+    background-color 140ms ease,
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .zalisk-surface-interactive:hover {
-    transform: translateY(-2px);
-    border-color: rgba(13, 27, 61, 0.14);
-    box-shadow:
-      0 2px 6px rgba(13, 27, 61, 0.05),
-      0 18px 36px -16px rgba(13, 27, 61, 0.15),
-      inset 0 1px 0 rgba(255, 255, 255, 1);
+    border-color: #D2D0C8;
+    background-color: #FFFFFF;
   }
 }
 
 .zalisk-surface-interactive:active {
-  transform: scale(0.992);
+  transform: scale(0.994);
 }
 
-/* Midnight Navy focal cockpit surface with layered depth & crisp top light */
+/* Midnight Navy focal surface — architectural flat navy, no decorative glow */
 .zalisk-navy-surface {
-  background: linear-gradient(155deg, #0E1F46 0%, #0D1B3D 52%, #09132B 100%);
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  box-shadow:
-    0 2px 6px rgba(6, 11, 24, 0.25),
-    0 24px 48px -20px rgba(13, 27, 61, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  background: #0D1B3D;
+  border: 1px solid #162B5C;
 }
 
-/* Tactile floating popover / menu glass surface */
+/* Clean Floating Popover / Menu surface */
 .zalisk-popover-glass {
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  border: 1px solid rgba(13, 27, 61, 0.09);
+  background: #FFFFFF;
+  border: 1px solid #DCDAD3;
   box-shadow:
     0 4px 12px rgba(13, 27, 61, 0.06),
-    0 24px 48px -16px rgba(13, 27, 61, 0.20),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 16px 32px -12px rgba(13, 27, 61, 0.14);
+}
+
+/* Dense editorial table header */
+.zalisk-table-head {
+  background-color: #FAFAF8;
+  border-bottom: 1px solid #E5E4DF;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: #64748B;
 }
 
 /* Optical KPI numerals */
 .zalisk-kpi-numeral {
-  letter-spacing: -0.035em;
-  line-height: 1;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
   font-optical-sizing: auto;
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for dense split panes */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes zaliskPulseOnce {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.22);
+    opacity: 0;
+  }
+}
+
+.zalisk-pulse-once {
+  animation: zaliskPulseOnce 1.35s cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
+}
+
+.zalisk-spatial-dot-field {
+  background-color: #FAFAF8;
+  background-image: radial-gradient(circle, #DEDED7 1px, transparent 1px);
+  background-size: 28px 28px;
 }
 
 /* Apple Accessibility — Reduced Transparency & High Contrast */

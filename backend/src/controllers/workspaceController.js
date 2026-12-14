@@ -25,6 +25,10 @@ import {
   updateAgentStatus,
 } from "../services/workspaceService.js";
 import { sendSuccess, sendError } from "../utils/response.js";
+import {
+  getWorkspaceAiAutomationView,
+  updateWorkspaceAiAutomationConfig,
+} from "../services/aiAutomationConfigService.js";
 
 export async function listWorkspaces(req, res, next) {
   try {
@@ -201,10 +205,26 @@ export async function getAgencies(req, res, next) {
 
 export async function getAiConfig(req, res, next) {
   try {
-    const { workspaceId } = req.params;
-    const aiConfig = await getWorkspaceAiConfig(workspaceId);
+    const workspaceId = req.currentWorkspaceId || req.params.workspaceId;
+    const aiConfig = await getWorkspaceAiAutomationView(workspaceId);
     return sendSuccess(res, { aiConfig });
   } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateAiConfig(req, res, next) {
+  try {
+    const workspaceId = req.currentWorkspaceId || req.params.workspaceId;
+    const aiConfig = await updateWorkspaceAiAutomationConfig(workspaceId, req.body || {}, {
+      userId: req.user?.id || null,
+      userRole: req.currentMembership?.role || null,
+    });
+    return sendSuccess(res, { aiConfig }, "Configuration IA enregistrée.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
     next(error);
   }
 }

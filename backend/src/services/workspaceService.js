@@ -8,6 +8,8 @@ import {
   AUDIT_ACTIONS,
 } from "./activityAuditService.js";
 import { cacheService } from "../cache/cacheService.js";
+import { invalidateCompanyBusinessContext } from "./companyContextService.js";
+import { invalidateWorkspaceAiCache } from "../rag/copilot/copilotResponseCache.js";
 import { normalizeCompanyName, normalizeCountryName } from "../utils/validation.js";
 import { dispatchInvitationEmailJob, NOTIFICATION_JOB_TYPES } from "../jobs/notificationJobs.js";
 import { createOutboxEvent, dispatchOutboxEvents } from "../outbox/outboxDispatcher.js";
@@ -515,6 +517,8 @@ export async function updateWorkspace(workspaceId, userId, updateData, auditCont
   await cacheService.delByPrefix("public:companies:*");
   await cacheService.del("public:companies:popular");
   await cacheService.del("public:companies:categories");
+  await invalidateCompanyBusinessContext(workspaceId);
+  await invalidateWorkspaceAiCache(workspaceId).catch(() => {});
 
   return updated;
 }
@@ -549,7 +553,15 @@ export async function getWorkspaceById(workspaceId) {
         },
       });
 
-      return workspace;
+      if (!workspace) return null;
+
+      return {
+        ...workspace,
+        lastAuditSeq:
+          workspace.lastAuditSeq !== undefined && workspace.lastAuditSeq !== null
+            ? String(workspace.lastAuditSeq)
+            : "0",
+      };
     },
     900 // 15 minutes TTL
   );
@@ -806,12 +818,31 @@ export async function getWorkspaceTickets(workspaceId) {
   return cacheService.wrap(
     cacheKey,
     async () => {
+      const now = new Date();
       const tickets = await prisma.ticket.findMany({
         where: { workspaceId },
         orderBy: { createdAt: "desc" },
         include: {
           assignedAgent: {
             select: { id: true, firstName: true, lastName: true, email: true },
+          },
+          conversation: {
+            select: { id: true, status: true, customerName: true },
+          },
+          recommendedEstablishment: {
+            select: { id: true, name: true, city: true },
+          },
+          selectedEstablishment: {
+            select: { id: true, name: true, city: true },
+          },
+          agencyEstablishment: {
+            select: { id: true, name: true, city: true },
+          },
+          shares: {
+            where: {
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
+            select: { agentId: true, accessLevel: true },
           },
           activities: {
             orderBy: { createdAt: "desc" },
@@ -828,13 +859,49 @@ export async function getWorkspaceTickets(workspaceId) {
         return {
           id: t.reference,
           ticketId: t.id,
+          reference: t.reference,
+          title: t.title,
+          description: t.description || "",
           customerName: t.customerName,
           customerPhone: t.customerPhone,
+          customerEmail: t.customerEmail || null,
           subject: t.title,
           category: t.category || "Général",
           priority: t.priority,
           status: t.status,
+          handlingMode: t.handlingMode || "REMOTE",
+          sourceOrigin: t.sourceOrigin || "MANUAL",
+          agencyArrivedAt: t.agencyArrivedAt ? t.agencyArrivedAt.toISOString() : null,
+          recommendedEstablishment: t.recommendedEstablishment || null,
+          selectedEstablishment: t.selectedEstablishment || null,
+          agencyEstablishment: t.agencyEstablishment || null,
+          resolutionSummary: t.resolutionSummary || null,
+          autoCloseAt: t.autoCloseAt ? t.autoCloseAt.toISOString() : null,
+          reopenCount: Number(t.reopenCount || 0),
           assignedAgent: agentName,
+          assignedAgentId: t.assignedAgentId || null,
+          assignedAgentInfo: t.assignedAgent
+            ? {
+                id: t.assignedAgent.id,
+                firstName: t.assignedAgent.firstName,
+                lastName: t.assignedAgent.lastName,
+                email: t.assignedAgent.email,
+              }
+            : null,
+          conversationId: t.conversationId || null,
+          conversation: t.conversation
+            ? {
+                id: t.conversation.id,
+                status: t.conversation.status,
+                customerName: t.conversation.customerName,
+              }
+            : null,
+          shares: Array.isArray(t.shares) ? t.shares : [],
+          slaDueAt: t.slaDueAt ? t.slaDueAt.toISOString() : null,
+          resolvedAt: t.resolvedAt ? t.resolvedAt.toISOString() : null,
+          closedAt: t.closedAt ? t.closedAt.toISOString() : null,
+          createdAtIso: t.createdAt.toISOString(),
+          updatedAtIso: t.updatedAt.toISOString(),
           aiSummary: t.description,
           createdAt: new Date(t.createdAt).toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" }),
           updatedAt: new Date(t.updatedAt).toLocaleDateString("fr-FR", { day: "2-digit", month: "short" }),

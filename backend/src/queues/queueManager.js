@@ -7,6 +7,7 @@ export const QUEUE_NAMES = {
   NOTIFICATIONS: "notifications",
   MAINTENANCE: "maintenance",
   METRICS: "metrics",
+  RAG_INGESTION: "rag-ingestion",
 };
 
 /**

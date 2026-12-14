@@ -66,7 +66,7 @@ export default function RootLayout({
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-touch-fullscreen" content="yes" />
       </head>
-      <body className="min-h-screen font-sans antialiased bg-[#F8FAFC] text-navy-900 selection:bg-emerald-500 selection:text-white" suppressHydrationWarning>
+      <body className="min-h-screen font-sans antialiased bg-[#F8FAFC] text-navy-900 selection:bg-[#0D1B3D] selection:text-white" suppressHydrationWarning>
         <PWAProvider>
           {children}
         </PWAProvider>

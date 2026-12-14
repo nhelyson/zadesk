@@ -6,6 +6,7 @@ import { CompanyInfoBubbleModal } from "./CompanyInfoBubbleModal";
 import { EstablishmentModal } from "./EstablishmentModal";
 import { CompanyPublicHeader } from "./CompanyPublicHeader";
 import { CompanyHeroCard } from "./CompanyHeroCard";
+import { InlineTicketCard } from "./InlineTicketCard";
 import { getSupportAvailabilityInfo } from "@/lib/brandTheme";
 import {
   sendPublicChatMessage,
@@ -18,6 +19,8 @@ import {
   savePublicChatNotificationEmail,
   PublicChatAttachmentPayload,
   PublicChatReplyTo,
+  PublicHandoffStatus,
+  PublicLinkedTicket,
 } from "@/lib/publicApi";
 import {
   isWebPushSupported,
@@ -56,6 +59,7 @@ import {
   CheckCircle2,
   Volume2,
   VolumeX,
+  Sparkles,
 } from "lucide-react";
 
 export interface ChatAttachment {
@@ -179,17 +183,37 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
     active: false,
     agentName: null,
   });
+  const [handoffStatus, setHandoffStatus] = useState<PublicHandoffStatus | null>(null);
+  const [linkedTickets, setLinkedTickets] = useState<PublicLinkedTicket[]>([]);
+  const [ticketNoticeCollapsed, setTicketNoticeCollapsed] = useState(false);
   const enterpriseTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingPingAtRef = useRef<number>(0);
   const stopTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isLocalTypingActiveRef = useRef(false);
 
+  const resolvePublicSenderName = (senderType: string | undefined, rawName?: string | null) => {
+    if (senderType === "CUSTOMER") return "Vous";
+    if (senderType === "SYSTEM") return "Système";
+    if (senderType === "AI") return `Assistant · ${company.name}`;
+    if (senderType === "AGENT_REPLY") return "Conseiller";
+    if (rawName && /assistant/i.test(rawName)) return `Assistant · ${company.name}`;
+    return "Conseiller";
+  };
+
   const mapServerMessages = (serverMessages: any[]): ChatMessage[] =>
     serverMessages.map((m: any) => ({
       id: m.id,
-      sender: m.senderType === "CUSTOMER" ? "customer" : "agent",
-      senderName: m.senderType === "CUSTOMER" ? "Vous" : m.senderName || `Service Client • ${company.name}`,
-      text: m.content || "",
+      sender:
+        m.senderType === "CUSTOMER"
+          ? "customer"
+          : m.senderType === "SYSTEM"
+          ? "system"
+          : "agent",
+      senderName: resolvePublicSenderName(m.senderType, m.senderName),
+      text:
+        m.senderType === "SYSTEM" && /a rejoint la conversation/i.test(m.content || "")
+          ? "Un conseiller a rejoint la conversation."
+          : m.content || "",
       time: new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       attachments: Array.isArray(m.attachments) ? m.attachments : undefined,
       replyTo: m.replyTo || null,
@@ -251,6 +275,13 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
           return;
         }
 
+        if (res.handoffStatus) {
+          setHandoffStatus(res.handoffStatus);
+        }
+        if (Array.isArray(res.linkedTickets)) {
+          setLinkedTickets(res.linkedTickets);
+        }
+
         if (res.success && res.messages && res.messages.length > 0) {
           const loaded = mapServerMessages(res.messages);
           loaded.forEach((m) => {
@@ -301,10 +332,10 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         return;
       }
       setEnterpriseTyping({ active: true, agentName: agentName || null });
-      // Auto-expiration côté UI à 9s si le signal stop n'arrive pas
+      // Auto-expiration côté UI à 15s (rafraîchi toutes les 4s par le keep-alive worker)
       enterpriseTypingTimerRef.current = setTimeout(() => {
         setEnterpriseTyping({ active: false, agentName: null });
-      }, 9000);
+      }, 15000);
     };
 
     const handleIncomingAgentMessage = (rawMsg: any) => {
@@ -327,12 +358,17 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
 
       const nextChatMsg: ChatMessage = {
         id: msgId,
-        sender: rawMsg.senderType === "CUSTOMER" ? "customer" : "agent",
-        senderName:
+        sender:
           rawMsg.senderType === "CUSTOMER"
-            ? "Vous"
-            : rawMsg.senderName || `Service Client • ${company.name}`,
-        text: rawMsg.content || "",
+            ? "customer"
+            : rawMsg.senderType === "SYSTEM"
+            ? "system"
+            : "agent",
+        senderName: resolvePublicSenderName(rawMsg.senderType, rawMsg.senderName),
+        text:
+          rawMsg.senderType === "SYSTEM" && /a rejoint la conversation/i.test(rawMsg.content || "")
+            ? "Un conseiller a rejoint la conversation."
+            : rawMsg.content || "",
         time: new Date(rawMsg.createdAt || Date.now()).toLocaleTimeString([], {
           hour: "2-digit",
           minute: "2-digit",
@@ -340,6 +376,14 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         attachments: builtAttachments,
         replyTo: rawMsg.replyTo || null,
       };
+
+      if (rawMsg.senderType === "AGENT_REPLY") {
+        setHandoffStatus((prev) => ({
+          phase: "ADVISOR_JOINED",
+          advisorFirstName: null,
+          hasContactEmail: prev?.hasContactEmail,
+        }));
+      }
 
       if (nextChatMsg.sender !== "customer" && !knownAgentMsgIdsRef.current.has(msgId)) {
         knownAgentMsgIdsRef.current.add(msgId);
@@ -369,6 +413,22 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         if (data?.typing) {
           applyEnterpriseTyping(Boolean(data.typing.isEnterpriseTyping), data.typing.typingAgentName);
         }
+        if (data?.handoffStatus) {
+          setHandoffStatus(data.handoffStatus);
+        }
+      } catch {}
+    });
+
+    es.addEventListener("HANDOFF_STATUS", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data?.phase) {
+          setHandoffStatus((prev) => ({
+            phase: data.phase,
+            advisorFirstName: data.advisorFirstName ?? prev?.advisorFirstName ?? null,
+            hasContactEmail: prev?.hasContactEmail,
+          }));
+        }
       } catch {}
     });
 
@@ -386,6 +446,11 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
       } catch {}
     });
 
+    es.addEventListener("TICKET_LINKED", () => {
+      setTicketNoticeCollapsed(false);
+      void pollSync();
+    });
+
     const pollSync = async () => {
       try {
         const res = await fetchPublicChatMessages(company.slug, conversationId, sessionToken);
@@ -396,6 +461,13 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         if (res.typing) {
           applyEnterpriseTyping(Boolean(res.typing.isEnterpriseTyping), res.typing.typingAgentName);
         }
+        if (res.handoffStatus) {
+          setHandoffStatus(res.handoffStatus);
+        }
+        if (Array.isArray(res.linkedTickets)) {
+          setLinkedTickets(res.linkedTickets);
+        }
+
         if (res.success && res.messages && res.messages.length > 0) {
           const loaded = mapServerMessages(res.messages);
 
@@ -544,6 +616,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
   };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const ticketCardsRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -849,7 +922,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
     : null;
 
   return (
-    <div className="flex-1 flex flex-col h-[100dvh] max-h-[100dvh] bg-[#F5F5F7] relative overflow-hidden text-[#1D1D1F]">
+    <div className="flex-1 flex flex-col h-[100dvh] max-h-[100dvh] bg-[#FAFAF8] relative overflow-hidden text-[#0D1B3D]">
       {/* 1. En-tête sobre */}
       <CompanyPublicHeader
         name={company.name}
@@ -889,6 +962,55 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
         </div>
       )}
 
+      {/* Option A : Bandeau compact épinglé du dossier actif en haut de la conversation */}
+      {linkedTickets.length > 0 && (
+        <div className="bg-white border-b border-[#E5E4DF] px-4 sm:px-6 py-2 shrink-0 z-10">
+          <div className="max-w-3xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0 text-xs">
+              <span className="font-mono font-semibold text-[#0D1B3D] bg-[#F5F4F0] border border-[#E5E4DF] px-2 py-0.5 rounded-md tabular-nums shrink-0">
+                {linkedTickets[0].reference}
+              </span>
+              <span className="font-semibold text-[#0D1B3D] truncate">
+                {linkedTickets[0].title}
+              </span>
+              <span className="hidden sm:inline text-[#6B7280] shrink-0">
+                · {linkedTickets[0].clientStatusLabel}
+              </span>
+              {linkedTickets.length > 1 && (
+                <span className="text-[11px] text-[#6B7280] shrink-0">
+                  (+{linkedTickets.length - 1})
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setTicketNoticeCollapsed(false);
+                  setTimeout(() => {
+                    ticketCardsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  }, 60);
+                }}
+                className="h-7 px-2.5 rounded-md bg-[#F5F4F0] hover:bg-[#ECEBE6] text-[11px] font-semibold text-[#0D1B3D] cursor-pointer"
+              >
+                Voir la fiche
+              </button>
+              {linkedTickets[0].trackingPath && (
+                <a
+                  href={linkedTickets[0].trackingPath}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-7 px-2.5 rounded-md bg-[#0D1B3D] hover:bg-[#162854] text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <span>Portail</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Tiroir mobile / tablette */}
       <CompanyInfoBubbleModal
         company={company}
@@ -910,7 +1032,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
       )}
 
       {/* 2. Scène principale : Tchat + Panneau contextuel */}
-      <div className="flex-1 flex overflow-hidden w-full max-w-7xl mx-auto">
+      <div className="flex-1 flex overflow-hidden w-full max-w-[1360px] mx-auto">
         <div className="flex-1 flex flex-col min-w-0 h-full relative">
           <main
             ref={mainScrollRef}
@@ -922,14 +1044,14 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
             }}
             role="log"
             aria-live="polite"
-            className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6 py-4 sm:py-6"
+            className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-6 py-5 sm:py-7"
           >
             <div
               className={`mx-auto space-y-5 transition-all duration-300 ease-out ${
                 showContextPanel ? "max-w-2xl" : "max-w-3xl"
               }`}
             >
-              {/* Carte contexte entreprise allégée */}
+              {/* En-tête éditorial sobre */}
               <CompanyHeroCard
                 name={company.name}
                 logoUrl={company.logoUrl}
@@ -939,6 +1061,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                 description={company.description}
                 verified={company.verified}
                 availabilityText={availability.automatedText}
+                establishmentsCount={Array.isArray(company.establishments) ? company.establishments.length : 0}
               />
 
               {/* Fil de discussion */}
@@ -963,20 +1086,24 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                       key={m.id}
                       className={`group flex flex-col ${isCustomer ? "items-end" : "items-start"}`}
                     >
-                      <div className="flex items-center gap-1.5 mb-1 px-1 text-[11px] font-medium text-slate-600">
+                      <div className="flex items-center gap-1.5 mb-1 px-1 text-[11px] font-medium text-slate-500">
                         {isCustomer ? (
-                          <span className="flex items-center gap-1 text-slate-600">
-                            <User className="w-3 h-3 text-slate-500" />
+                          <span className="flex items-center gap-1 text-slate-500">
+                            <User className="w-3 h-3 text-slate-400" />
                             <span>Vous</span>
                           </span>
                         ) : (
-                          <span className="flex items-center gap-1 text-[#1D1D1F] font-semibold">
-                            <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                          <span className="flex items-center gap-1.5 text-[#0D1B3D] font-semibold">
+                            {String(m.senderName || "").toLowerCase().includes("assistant") ? (
+                              <Sparkles className="w-3 h-3 text-[#0D1B3D]" />
+                            ) : (
+                              <Building2 className="w-3 h-3 text-slate-500" />
+                            )}
                             <span>{m.senderName}</span>
                           </span>
                         )}
-                        <span className="text-black/20">•</span>
-                        <span suppressHydrationWarning className="font-mono text-[11px] text-slate-500">
+                        <span className="text-slate-300">·</span>
+                        <span suppressHydrationWarning className="font-mono text-[10.5px] text-slate-400">
                           {m.time}
                         </span>
                         {m.id !== "msg-welcome" && (
@@ -1000,24 +1127,18 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                       </div>
 
                       <div
-                        className={`max-w-[88%] sm:max-w-[75%] px-4 py-2.5 sm:px-5 sm:py-3 text-xs sm:text-sm leading-relaxed ${
+                        className={`max-w-[88%] sm:max-w-[76%] px-4 py-2.5 sm:px-4.5 sm:py-3 text-[13.5px] sm:text-[14px] leading-relaxed ${
                           isCustomer
-                            ? "rounded-[20px] rounded-br-[4px] shadow-sm"
-                            : "rounded-[20px] rounded-bl-[4px] border shadow-sm"
+                            ? "rounded-2xl rounded-tr-sm shadow-[0_1px_2px_rgba(13,27,61,0.08)]"
+                            : "rounded-2xl rounded-tl-sm bg-white border border-[#E5E4DF] shadow-[0_1px_2px_rgba(13,27,61,0.04)] text-[#0D1B3D]"
                         } ${m.failed ? "ring-2 ring-rose-400" : ""}`}
                         style={
                           isCustomer
                             ? {
-                                backgroundColor: "var(--company-primary)",
-                                color: "var(--company-contrast)",
+                                backgroundColor: "var(--company-primary, #0D1B3D)",
+                                color: "var(--company-contrast, #FFFFFF)",
                               }
-                            : {
-                                backgroundColor: "var(--company-surface, #FFFFFF)",
-                                borderColor: "var(--company-surface-border, rgba(0,0,0,0.08))",
-                                borderLeftWidth: "3.5px",
-                                borderLeftColor: "var(--company-primary)",
-                                color: "var(--company-text, #1D1D1F)",
-                              }
+                            : undefined
                         }
                       >
                         {m.replyTo && (
@@ -1136,16 +1257,16 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
 
                 {enterpriseTyping.active && (
                   <div className="flex flex-col items-start">
-                    <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-[20px] rounded-bl-[4px] bg-white border border-black/[0.08] shadow-sm text-xs text-slate-600">
+                    <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-[20px] rounded-bl-[4px] bg-white border border-[#E5E4DF] shadow-sm text-xs text-slate-600">
                       <span className="inline-flex items-center gap-1" aria-hidden="true">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.25s]" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.12s]" />
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#0D1B3D]/60 animate-bounce [animation-delay:-0.25s]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#0D1B3D]/60 animate-bounce [animation-delay:-0.12s]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#0D1B3D]/60 animate-bounce" />
                       </span>
-                      <span className="font-medium text-slate-700">
-                        {enterpriseTyping.agentName
-                          ? `${enterpriseTyping.agentName} écrit…`
-                          : "L'entreprise écrit…"}
+                      <span className="font-medium text-[#0D1B3D]">
+                        {enterpriseTyping.agentName && /assistant/i.test(enterpriseTyping.agentName)
+                          ? "Assistant écrit…"
+                          : "Un conseiller écrit…"}
                       </span>
                     </div>
                   </div>
@@ -1157,14 +1278,39 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                   </div>
                 )}
 
+                {/* Fiche dossier vivante intégrée (progression, QR code, capture e-mail, résolution & CSAT en direct) */}
+                {linkedTickets.length > 0 && (
+                  <div ref={ticketCardsRef} className="space-y-3 pt-1" aria-label="Dossier de suivi enregistré">
+                    {linkedTickets.map((tkt) => (
+                      <InlineTicketCard
+                        key={tkt.reference}
+                        ticket={tkt}
+                        collapsed={ticketNoticeCollapsed}
+                        onContinueChat={() => {
+                          setTicketNoticeCollapsed(true);
+                          textareaRef.current?.focus();
+                        }}
+                        onExpand={() => setTicketNoticeCollapsed(false)}
+                        onTicketMutated={async () => {
+                          if (!conversationId || !sessionToken) return;
+                          const res = await fetchPublicChatMessages(company.slug, conversationId, sessionToken);
+                          if (Array.isArray(res.linkedTickets)) {
+                            setLinkedTickets(res.linkedTickets);
+                          }
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+
                 <div ref={messagesEndRef} />
               </div>
             </div>
           </main>
 
-          {/* 3. Compositeur flottant */}
+          {/* 3. Compositeur flottant épuré */}
           <footer
-            className="sticky bottom-0 z-20 bg-gradient-to-t from-[#F5F5F7] via-[#F5F5F7]/95 to-transparent px-3 sm:px-6 pt-2 pb-3 sm:pb-4 shrink-0"
+            className="sticky bottom-0 z-20 bg-gradient-to-t from-[#FAFAF8] via-[#FAFAF8]/95 to-transparent px-3 sm:px-6 pt-2 pb-3 sm:pb-4 shrink-0"
             style={{
               paddingBottom: "max(0.875rem, env(safe-area-inset-bottom, 0px))",
               paddingLeft: "max(0.75rem, env(safe-area-inset-left, 0px))",
@@ -1196,13 +1342,63 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                 </div>
               )}
 
+              {/* Statut de relais conseiller en temps réel (salle d'attente active) */}
+              {conversationId &&
+                handoffStatus &&
+                (handoffStatus.phase === "SEARCHING_ADVISOR" ||
+                  handoffStatus.phase === "WAITING_OFFLINE" ||
+                  handoffStatus.phase === "ADVISOR_JOINED") && (
+                  <div
+                    className={`px-3.5 py-2 rounded-xl border text-[12px] flex items-center justify-between gap-3 flex-wrap ${
+                      handoffStatus.phase === "ADVISOR_JOINED"
+                        ? "bg-[#F5F4F0] border-[#D8D6CE] text-[#0D1B3D]"
+                        : handoffStatus.phase === "SEARCHING_ADVISOR"
+                        ? "bg-amber-50/75 border-amber-200/80 text-amber-950"
+                        : "bg-white border-[#E5E4DF] text-[#0D1B3D]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          handoffStatus.phase === "ADVISOR_JOINED"
+                            ? "bg-[#0D1B3D]"
+                            : handoffStatus.phase === "SEARCHING_ADVISOR"
+                            ? "bg-amber-500 animate-pulse"
+                            : "bg-slate-400"
+                        }`}
+                      />
+                      <span className="font-medium leading-snug">
+                        {handoffStatus.phase === "ADVISOR_JOINED"
+                          ? "En direct avec un conseiller"
+                          : handoffStatus.phase === "SEARCHING_ADVISOR"
+                          ? "Relais en cours vers un conseiller — vous pouvez ajouter des précisions ou une pièce jointe en attendant."
+                          : "Nos conseillers sont momentanément occupés. Votre demande est enregistrée en priorité."}
+                      </span>
+                    </div>
+
+                    {handoffStatus.phase === "WAITING_OFFLINE" && !emailSavedAddress && !showEmailForm && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAlertBannerDismissed(false);
+                          setShowEmailForm(true);
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1.5 px-2.5 h-7 rounded-lg bg-[#0D1B3D] text-white text-[11px] font-semibold hover:bg-[#162854] transition-colors cursor-pointer"
+                      >
+                        <Mail className="w-3 h-3" />
+                        <span>Être averti par e-mail</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
               {/* Bandeau d'alerte hors-application (Web Push ou Email de repli) */}
               {conversationId && !alertBannerDismissed && (
                 <div className="rounded-2xl bg-white/95 backdrop-blur-sm border border-black/[0.08] px-3.5 py-2.5 shadow-sm text-xs space-y-2">
                   {pushSubscribed || emailSavedAddress ? (
                     <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 text-emerald-800 font-medium min-w-0">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <div className="flex items-center gap-2 text-[#0D1B3D] font-medium min-w-0">
+                        <CheckCircle2 className="w-4 h-4 text-[#0D1B3D] shrink-0" />
                         <span className="truncate">
                           {pushSubscribed
                             ? "Alertes activées : vous serez prévenu même si vous quittez la page."
@@ -1338,11 +1534,12 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
 
               {/* Suggestions rapides au démarrage */}
               {messages.length <= 2 && !input && attachments.length === 0 && (
-                <div className="flex items-center justify-start sm:justify-center gap-2 overflow-x-auto py-1">
+                <div className="flex items-center justify-start sm:justify-center gap-1.5 overflow-x-auto py-1">
                   {[
-                    { label: "📦 Suivi de dossier", prompt: "Bonjour, je souhaite avoir un suivi de mon dossier / commande." },
-                    { label: "🛠️ Assistance technique", prompt: "Bonjour, j'ai besoin d'une assistance technique concernant un problème." },
-                    { label: "💬 Parler à un conseiller", prompt: "Bonjour, j'aimerais échanger directement avec un conseiller du service client." },
+                    { label: "Infos sur l'entreprise", prompt: "Bonjour, je cherche des informations concernant votre entreprise." },
+                    { label: "Agences & horaires", prompt: "Combien d'agences possédez-vous et quels sont vos horaires ?" },
+                    { label: "Assistance technique", prompt: "Bonjour, j'ai besoin d'une assistance technique concernant un problème." },
+                    { label: "Parler à un conseiller", prompt: "Bonjour, j'aimerais parler directement à un conseiller." },
                   ].map((pill, i) => (
                     <button
                       key={i}
@@ -1352,10 +1549,10 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                         if (textareaRef.current) {
                           textareaRef.current.focus();
                           textareaRef.current.style.height = "auto";
-                          textareaRef.current.style.height = "64px";
+                          textareaRef.current.style.height = "52px";
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-950 border border-black/[0.08] shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
+                      className="inline-flex items-center gap-1.5 px-3 h-7 rounded-lg text-[11.5px] font-medium bg-white hover:bg-[#F5F4F0] text-slate-600 hover:text-[#0D1B3D] border border-[#E5E4DF] transition-colors cursor-pointer whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
                     >
                       <span>{pill.label}</span>
                     </button>
@@ -1363,15 +1560,15 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                 </div>
               )}
 
-              {/* Capsule d'envoi avec upload réel */}
+              {/* Capsule d'envoi épurée avec upload réel */}
               <div
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
-                className={`relative flex flex-col w-full bg-white rounded-[28px] border transition-all duration-200 shadow-md ${
+                className={`relative flex flex-col w-full bg-white rounded-2xl border transition-all duration-200 shadow-[0_4px_20px_rgba(13,27,61,0.06)] ${
                   isDragging
-                    ? "border-dashed ring-2 ring-[#0D1B3D]/20 bg-slate-50"
-                    : "border-black/[0.10] hover:border-black/[0.18] focus-within:border-[var(--company-primary)] focus-within:ring-2 focus-within:ring-[var(--company-primary)]/20"
+                    ? "border-dashed ring-2 ring-[#0D1B3D]/20 bg-[#FAFAF8]"
+                    : "border-[#E5E4DF] hover:border-[#D4D2C9] focus-within:border-[#0D1B3D]/40 focus-within:ring-4 focus-within:ring-[#0D1B3D]/[0.05]"
                 }`}
               >
                 {isDragging && (
@@ -1497,16 +1694,16 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                 </div>
               </div>
 
-              <div className="text-center text-[11px] text-slate-600 pt-0.5">
-                <span>Canal officiel {company.name} sur Zalisk • Échanges confidentiels</span>
+              <div className="text-center text-[11px] text-slate-500 pt-0.5">
+                <span>Espace client {company.name} · Échanges confidentiels</span>
               </div>
             </div>
           </footer>
         </div>
 
-        {/* Panneau contextuel latéral Desktop (largeur valide Tailwind v3 w-80 / xl:w-96) */}
+        {/* Panneau contextuel latéral Desktop sobre */}
         {showContextPanel && (
-          <aside className="hidden lg:flex flex-col w-80 xl:w-96 shrink-0 border-l border-black/[0.06] bg-[#FAFAFA] overflow-y-auto p-5 space-y-4">
+          <aside className="hidden lg:flex flex-col w-80 xl:w-[340px] shrink-0 border-l border-[#E5E4DF] bg-white overflow-y-auto p-4 space-y-3.5">
             {/* Carte identité */}
             <div
               className="rounded-2xl border p-4 shadow-sm space-y-3"
@@ -1575,7 +1772,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                   <Clock className="w-4 h-4 shrink-0 mt-0.5" style={{ color: "var(--company-primary)" }} />
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      <span className="w-2 h-2 rounded-full bg-[#0D1B3D]" />
                       <p className="text-xs font-semibold text-[#1D1D1F]">Réception des demandes</p>
                     </div>
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
@@ -1644,11 +1841,11 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
               </div>
             </div>
 
-            {/* Canaux directs certifiés */}
+            {/* Canaux directs */}
             {(whatsappUrl || company.supportPhone || company.supportEmail || company.website) && (
               <div className="space-y-2">
                 <h4 className="text-[11px] font-bold tracking-wider text-slate-600 uppercase px-1">
-                  Canaux directs certifiés
+                  Canaux directs
                 </h4>
 
                 <div
@@ -1665,11 +1862,11 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                       className="flex items-center justify-between p-3.5 hover:bg-black/[0.02] transition-colors group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0D1B3D]"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-700 flex items-center justify-center shrink-0">
+                        <div className="w-8 h-8 rounded-xl bg-black/[0.04] text-[#0D1B3D] flex items-center justify-center shrink-0">
                           <MessageSquare className="w-4 h-4 fill-current" />
                         </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-[#1D1D1F]">WhatsApp Officiel</p>
+                          <p className="text-xs font-semibold text-[#1D1D1F]">WhatsApp</p>
                           <p className="text-[11px] font-mono text-slate-600 truncate">
                             {company.supportWhatsApp}
                           </p>
@@ -1711,7 +1908,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                           <Mail className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-[#1D1D1F]">Email Officiel</p>
+                          <p className="text-xs font-semibold text-[#1D1D1F]">E-mail</p>
                           <p className="text-[11px] font-mono text-slate-600 truncate">
                             {company.supportEmail}
                           </p>
@@ -1751,14 +1948,10 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between px-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
                     <h4 className="text-[11px] font-bold tracking-wider text-slate-600 uppercase">
                       Nos établissements ({company.establishments.length})
                     </h4>
                   </div>
-                  <span className="text-[11px] text-emerald-800 font-semibold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/80">
-                    Ouvert au public
-                  </span>
                 </div>
 
                 {company.establishments.length === 1 ? (
@@ -1938,7 +2131,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                     <MapPin className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#1D1D1F]">Adresse officielle</p>
+                    <p className="text-xs font-semibold text-[#1D1D1F]">Adresse</p>
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
                       {[company.address, company.city, company.country].filter(Boolean).join(", ")}
                     </p>
@@ -1966,7 +2159,7 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                   <ShieldCheck className="w-4 h-4" />
                 </div>
                 <p className="text-[11px] leading-relaxed">
-                  Service certifié par Zalisk. Vos échanges et pièces jointes sont transmis directement aux conseillers de l&apos;entreprise.
+                  Vos échanges et pièces jointes sont transmis directement à l&apos;équipe support de l&apos;entreprise.
                 </p>
               </div>
             </div>

@@ -22,13 +22,37 @@ export const NOTIFICATION_TYPES = {
   CONVERSATION_HELP_REQUESTED: "CONVERSATION_HELP_REQUESTED",
 
   // Demandes clients / Tickets
+  TICKET_CREATED: "TICKET_CREATED",
   TICKET_ASSIGNED: "TICKET_ASSIGNED",
   TICKET_REASSIGNED: "TICKET_REASSIGNED",
   TICKET_SHARED: "TICKET_SHARED",
+  TICKET_SHARE_REVOKED: "TICKET_SHARE_REVOKED",
+  TICKET_CUSTOMER_REPLY: "TICKET_CUSTOMER_REPLY",
+  TICKET_AGENCY_VISIT_SCHEDULED: "TICKET_AGENCY_VISIT_SCHEDULED",
+  TICKET_AGENCY_ARRIVAL: "TICKET_AGENCY_ARRIVAL",
+  TICKET_RESOLVED: "TICKET_RESOLVED",
+  TICKET_REOPENED: "TICKET_REOPENED",
+  TICKET_AUTO_CLOSED: "TICKET_AUTO_CLOSED",
+  TICKET_PENDING_ALERT: "TICKET_PENDING_ALERT",
+  TICKET_URGENT_ALERT: "TICKET_URGENT_ALERT",
 
   // Centre de contrôle V3
   CONTROL_CENTER_EVENT: "CONTROL_CENTER_EVENT",
   CONTROL_CENTER_ALERT: "CONTROL_CENTER_ALERT",
+
+  // Supervision IA & Coordination Agents
+  AI_CONVERSATION_STARTED: "AI_CONVERSATION_STARTED",
+  AI_CONVERSATION_COMPLETED: "AI_CONVERSATION_COMPLETED",
+  AI_HUMAN_REQUESTED: "AI_HUMAN_REQUESTED",
+  AI_HANDOFF_REQUIRED: "AI_HANDOFF_REQUIRED",
+  AI_HANDOFF_PROPOSED: "AI_HANDOFF_PROPOSED",
+  AI_HANDOFF_ACCEPTED: "AI_HANDOFF_ACCEPTED",
+  AI_HANDOFF_DECLINED: "AI_HANDOFF_DECLINED",
+  AI_WAITING_ASSIGNMENT: "AI_WAITING_ASSIGNMENT",
+  AI_HUMAN_TAKEOVER: "AI_HUMAN_TAKEOVER",
+  AI_SENSITIVE_ALERT: "AI_SENSITIVE_ALERT",
+  AI_HANDOFF_NO_CANDIDATE: "AI_HANDOFF_NO_CANDIDATE",
+  AI_HANDOFF_ERROR: "AI_HANDOFF_ERROR",
 };
 
 const SUPERVISOR_ROLES = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER];
@@ -42,6 +66,8 @@ const CONTROL_CENTER_NOTIFIABLE_ACTIONS = new Set([
   "CONVERSATION_UNASSIGNED_QUEUE",
   "CONVERSATION_HELP_REQUESTED",
   "AUDIT_RETENTION_UPDATED",
+  "AI_HANDOFF_NO_CANDIDATE",
+  "AI_HANDOFF_ERROR",
 ]);
 
 function truncateText(text, maxLen = 140) {
@@ -475,14 +501,48 @@ export async function notifyTicketEvent(
     body = `${actorName || "Un collègue"} a partagé « ${ticket.title} » (${
       accessLevel === "CONTRIBUTE" ? "contribution" : "lecture seule"
     }).`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_CUSTOMER_REPLY) {
+    title = `Réponse client sur ${ref}`;
+    body = reason || `${ticket.customerName || "Le client"} a ajouté des informations sur « ${ticket.title} ».`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_AGENCY_ARRIVAL) {
+    title = `Client arrivé en agence : ${ref}`;
+    body = reason || `${ticket.customerName || "Le client"} s'est présenté à l'accueil pour « ${ticket.title} ».`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_AGENCY_VISIT_SCHEDULED) {
+    title = `Visite en agence prévue : ${ref}`;
+    body = reason || `Le dossier « ${ticket.title} » prévoit un accueil en agence.`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_REOPENED) {
+    title = `Résolution contestée — ${ref} rouvert`;
+    body = reason
+      ? `Le client a contesté la résolution de « ${ticket.title} » : ${reason}`
+      : `Le client a contesté la résolution de « ${ticket.title} ».`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_AUTO_CLOSED) {
+    title = `Dossier clôturé automatiquement : ${ref}`;
+    body = `« ${ticket.title} » a été clôturé après expiration du délai de confirmation.`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_RESOLVED) {
+    title = `Résolution confirmée : ${ref}`;
+    body = reason || `Le client a confirmé la résolution de « ${ticket.title} ».`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_PENDING_ALERT) {
+    title = `Ticket en attente d'affectation : ${ref}`;
+    body = reason || `« ${ticket.title} » attend un responsable disponible.`;
+  } else if (eventType === NOTIFICATION_TYPES.TICKET_URGENT_ALERT) {
+    title = `Ticket urgent : ${ref}`;
+    body = reason || `« ${ticket.title} » est marqué urgent et requiert une attention prioritaire.`;
   }
+
+  const severity =
+    eventType === NOTIFICATION_TYPES.TICKET_REOPENED ||
+    eventType === NOTIFICATION_TYPES.TICKET_URGENT_ALERT ||
+    eventType === NOTIFICATION_TYPES.TICKET_PENDING_ALERT ||
+    ticket.priority === "URGENT"
+      ? "WARNING"
+      : "INFO";
 
   return createAndDispatchNotification({
     workspaceId,
     userId: targetUserId,
     type: eventType,
     category: "TICKET",
-    severity: ticket.priority === "URGENT" ? "WARNING" : "INFO",
+    severity,
     title,
     body,
     actorUserId,
@@ -497,6 +557,66 @@ export async function notifyTicketEvent(
     dedupeKey: `${eventType}:${ticket.id}:${targetUserId}:${Date.now()}`,
     metadata: { reference: ref, priority: ticket.priority || null },
   });
+}
+
+/**
+ * Diffuse une notification ticket ciblée vers le responsable et/ou les superviseurs actifs du workspace,
+ * dans le strict respect des rôles et de l'isolation multi-tenant.
+ */
+export async function notifyTicketStakeholders(
+  workspaceId,
+  {
+    eventType,
+    ticket,
+    actorUserId = null,
+    actorName = null,
+    reason = null,
+    extraTargetUserIds = [],
+    includeAssignedAgent = true,
+    includeSupervisors = false,
+  }
+) {
+  if (!workspaceId || !ticket?.id) return [];
+  const recipientIds = new Set();
+
+  if (includeAssignedAgent && ticket.assignedAgentId) {
+    recipientIds.add(ticket.assignedAgentId);
+  }
+  for (const uid of extraTargetUserIds || []) {
+    if (uid) recipientIds.add(uid);
+  }
+
+  if (includeSupervisors) {
+    const supervisors = await prisma.membership.findMany({
+      where: {
+        workspaceId,
+        status: "ACTIVE",
+        role: { in: SUPERVISOR_ROLES },
+      },
+      select: { userId: true },
+    });
+    for (const sup of supervisors) {
+      recipientIds.add(sup.userId);
+    }
+  }
+
+  if (actorUserId) {
+    recipientIds.delete(actorUserId);
+  }
+
+  const results = [];
+  for (const targetUserId of recipientIds) {
+    const notif = await notifyTicketEvent(workspaceId, {
+      eventType,
+      ticket,
+      actorUserId,
+      actorName,
+      targetUserId,
+      reason,
+    }).catch(() => null);
+    if (notif) results.push(notif);
+  }
+  return results;
 }
 
 /**
@@ -601,13 +721,19 @@ export async function notifyControlCenterAuditEvent(workspaceId, auditRow) {
 export async function listUserNotifications(
   workspaceId,
   userId,
-  { unreadOnly = false, limit = 30, beforeCreatedAt = null, sinceCreatedAt = null } = {}
+  { unreadOnly = false, category = null, limit = 30, beforeCreatedAt = null, sinceCreatedAt = null } = {}
 ) {
   const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 30, 1), 100);
+  const cleanCategory = category ? String(category).trim().toUpperCase() : null;
   const where = {
     workspaceId,
     userId,
     ...(unreadOnly ? { isRead: false } : {}),
+    ...(cleanCategory && cleanCategory !== "ALL"
+      ? cleanCategory === "CRITICAL_ALERT"
+        ? { OR: [{ category: "CRITICAL_ALERT" }, { severity: "CRITICAL" }] }
+        : { category: cleanCategory }
+      : {}),
   };
 
   if (beforeCreatedAt) {

@@ -1,6 +1,10 @@
+import crypto from "crypto";
 import { getRedisClient, isRedisReady } from "../config/redis.js";
+import { stringifyJsonSafe, normalizeJsonSafe } from "../utils/jsonSafe.js";
 
 const MAX_MEMORY_FALLBACK_ENTRIES = 1000;
+const RELEASE_LOCK_LUA =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
 
 /**
  * Zadesk Cache Layer
@@ -64,7 +68,7 @@ class CacheService {
     if (isRedisReady()) {
       try {
         const client = getRedisClient();
-        const serialized = JSON.stringify(value);
+        const serialized = stringifyJsonSafe(value);
         if (ttlSeconds && ttlSeconds > 0) {
           await client.set(key, serialized, "EX", ttlSeconds);
         } else {
@@ -93,7 +97,7 @@ class CacheService {
     }
 
     const expiresAt = ttlSeconds && ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : null;
-    this.memoryFallback.set(key, { value, expiresAt });
+    this.memoryFallback.set(key, { value: normalizeJsonSafe(value), expiresAt });
     return true;
   }
 
@@ -175,6 +179,119 @@ class CacheService {
     }
 
     return true;
+  }
+
+  /**
+   * Atomic set-if-not-exists (SET key val EX ttl NX) for idempotency guards.
+   * Returns true if acquired, false if key already exists.
+   */
+  async setNx(key, value = "1", ttlSeconds = 300) {
+    const serialized = JSON.stringify(value);
+    if (isRedisReady()) {
+      try {
+        const client = getRedisClient();
+        const res =
+          ttlSeconds && ttlSeconds > 0
+            ? await client.set(key, serialized, "EX", ttlSeconds, "NX")
+            : await client.set(key, serialized, "NX");
+        return res === "OK";
+      } catch (err) {
+        console.warn(`[Cache] Redis setNx error on "${key}":`, err.message);
+      }
+    }
+
+    this.pruneMemoryFallback();
+    const existing = this.memoryFallback.get(key);
+    if (existing && (!existing.expiresAt || existing.expiresAt >= Date.now())) {
+      return false;
+    }
+    const expiresAt = ttlSeconds && ttlSeconds > 0 ? Date.now() + ttlSeconds * 1000 : null;
+    this.memoryFallback.set(key, { value: normalizeJsonSafe(value), expiresAt });
+    return true;
+  }
+
+  /**
+   * Acquires a distributed lock with a unique ownership token and bounded TTL (ms),
+   * preventing permanent deadlocks if a worker process crashes mid-execution.
+   * Returns the lock token string if acquired, or null otherwise.
+   */
+  async acquireLock(key, ttlMs = 45_000) {
+    const token = crypto.randomUUID();
+    const safeTtlMs = Math.max(1_000, Number(ttlMs) || 45_000);
+
+    if (isRedisReady()) {
+      try {
+        const client = getRedisClient();
+        const res = await client.set(key, token, "PX", safeTtlMs, "NX");
+        return res === "OK" ? token : null;
+      } catch (err) {
+        console.warn(`[Cache] Redis acquireLock error on "${key}":`, err.message);
+      }
+    }
+
+    this.pruneMemoryFallback();
+    const existing = this.memoryFallback.get(key);
+    if (existing && (!existing.expiresAt || existing.expiresAt >= Date.now())) {
+      return null;
+    }
+    this.memoryFallback.set(key, { value: token, expiresAt: Date.now() + safeTtlMs });
+    return token;
+  }
+
+  /**
+   * Atomically releases a distributed lock ONLY if the caller still owns the matching token.
+   */
+  async releaseLock(key, token) {
+    if (!token) return false;
+    if (isRedisReady()) {
+      try {
+        const client = getRedisClient();
+        const released = await client.eval(RELEASE_LOCK_LUA, 1, key, token);
+        return Number(released) === 1;
+      } catch (err) {
+        console.warn(`[Cache] Redis releaseLock error on "${key}":`, err.message);
+      }
+    }
+
+    const existing = this.memoryFallback.get(key);
+    if (existing && existing.value === token) {
+      this.memoryFallback.delete(key);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Runs `fn` sequentially under a distributed lock scoped to `key` (e.g. per conversationId),
+   * without blocking independent keys. Throws a retryable error if lock wait times out.
+   */
+  async withDistributedLock(
+    key,
+    { ttlMs = 45_000, waitTimeoutMs = 25_000, pollIntervalMs = 120 } = {},
+    fn
+  ) {
+    const deadline = Date.now() + Math.max(500, waitTimeoutMs);
+    let token = null;
+
+    while (Date.now() <= deadline) {
+      token = await this.acquireLock(key, ttlMs);
+      if (token) break;
+      const jitter = Math.floor(Math.random() * 40);
+      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs + jitter));
+    }
+
+    if (!token) {
+      const err = new Error(`Verrou distribué occupé pour "${key}" après ${waitTimeoutMs}ms.`);
+      err.code = "DISTRIBUTED_LOCK_TIMEOUT";
+      err.retryable = true;
+      throw err;
+    }
+
+    try {
+      return await fn();
+    } finally {
+      await this.releaseLock(key, token).catch(() => {});
+    }
   }
 
   /**

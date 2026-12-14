@@ -7,10 +7,13 @@ import { getRedisClient, isRedisReady } from "../config/redis.js";
 import {
   sendInvitationEmail,
   sendNotificationAlertEmail,
+  sendTicketCustomerEmail,
   RateLimitError,
   maskEmail,
 } from "../services/zavuService.js";
 import { sendWebPushToSubscriptions } from "../services/pushNotificationService.js";
+import { ensureTicketTrackingToken, CLIENT_STATUS_LABELS } from "../services/ticketLifecycleService.js";
+import { generateQrPngBuffer } from "../utils/qrPng.js";
 import { env } from "../config/env.js";
 import { logger } from "../utils/logger.js";
 import { triggerAuditRelayAsync } from "../services/activityAuditService.js";
@@ -379,6 +382,237 @@ async function processConversationCollaborationAlertJob(job) {
  * Enforces strict multi-tenant boundary checks, idempotency, resilient state transitions,
  * and zero secret exposure in logs.
  */
+function formatEmailDateFr(raw) {
+  if (!raw) return null;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString("fr-FR", {
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/**
+ * Sends transactional customer ticket emails via Resend (`sendNotificationAlertEmail`).
+ * Strictly isolated by workspace, resolves tracking URL directly from PostgreSQL (never stored in Redis),
+ * and skips/throttles duplicate rapid public updates.
+ */
+export async function processTicketCustomerEmailJob(job) {
+  const {
+    workspaceId,
+    ticketId,
+    eventType,
+    messagePreview = null,
+    resolutionSummary = null,
+    autoCloseAt = null,
+  } = job.data || {};
+
+  if (!workspaceId || !ticketId || !eventType) {
+    return { success: false, reason: "MISSING_PARAMS" };
+  }
+
+  const ticket = await prisma.ticket.findFirst({
+    where: { id: ticketId, workspaceId },
+    include: {
+      workspace: {
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          supportPhone: true,
+          supportEmail: true,
+          openingHours: true,
+        },
+      },
+      recommendedEstablishment: {
+        select: { name: true, address: true, city: true, openingHours: true, phone: true },
+      },
+      selectedEstablishment: {
+        select: { name: true, address: true, city: true, openingHours: true, phone: true },
+      },
+    },
+  });
+
+  if (!ticket || !ticket.workspace) {
+    return { success: false, reason: "TICKET_NOT_FOUND" };
+  }
+
+  const recipient = String(ticket.customerEmail || "").trim();
+  if (!recipient) {
+    return { success: true, skipped: true, reason: "NO_CUSTOMER_EMAIL" };
+  }
+
+  // Cooldown anti-spam for rapid public replies (3 minutes)
+  if (eventType === "TICKET_PUBLIC_REPLY") {
+    const throttled = await checkAndSetEmailCooldown(
+      `zadesk:notif:email:ticket:${ticket.id}:public_reply`,
+      180
+    );
+    if (throttled) {
+      return { success: true, skipped: true, reason: "COOLDOWN_ACTIVE" };
+    }
+  }
+
+  const companyName = ticket.workspace.name || "Service Client";
+  const trackingCreds = await ensureTicketTrackingToken(ticket).catch(() => null);
+  const baseUrl = String(env.FRONTEND_URL || "http://localhost").replace(/\/$/, "");
+  const trackingUrl = trackingCreds?.trackingPath ? `${baseUrl}${trackingCreds.trackingPath}` : null;
+  const activeEst = ticket.selectedEstablishment || ticket.recommendedEstablishment || null;
+  const ticketMeta =
+    ticket.metadata && typeof ticket.metadata === "object" && !Array.isArray(ticket.metadata)
+      ? ticket.metadata
+      : {};
+  const alreadyRated = Boolean(ticketMeta.satisfaction?.score);
+
+  const handlingModeLabel =
+    ticket.handlingMode === "IN_AGENCY"
+      ? "En agence"
+      : ticket.handlingMode === "HYBRID"
+      ? "Hybride (distance & agence)"
+      : "À distance";
+  const statusLabel = CLIENT_STATUS_LABELS[ticket.status] || ticket.status;
+  const openedAtLabel = formatEmailDateFr(ticket.createdAt);
+  const deadlineText = formatEmailDateFr(autoCloseAt || ticket.autoCloseAt);
+
+  let subject = `[${companyName}] Mise à jour de votre dossier ${ticket.reference}`;
+  let eventHeadline = "Mise à jour de votre dossier";
+  let introText = `L'équipe ${companyName} a publié une mise à jour sur votre dossier.`;
+  let ctaLabel = "Suivre mon dossier";
+  let highlightLabel = null;
+  let highlightText = null;
+  let showQrInEmail = true;
+  let showCsatBlock = false;
+  let plainTextLines = [];
+
+  if (eventType === "TICKET_CREATED") {
+    subject = `[${companyName}] Votre demande est enregistrée — Dossier ${ticket.reference}`;
+    eventHeadline = "Votre demande a bien été enregistrée";
+    introText =
+      "Notre équipe a ouvert un dossier de suivi dédié. Vous pouvez suivre son avancement, envoyer un message ou ajouter des documents à tout moment sans créer de compte.";
+    ctaLabel = "Suivre mon dossier";
+    showQrInEmail = true;
+  } else if (eventType === "TICKET_INFO_REQUESTED") {
+    subject = `[${companyName}] Information complémentaire demandée — ${ticket.reference}`;
+    eventHeadline = "Une précision est attendue de votre part";
+    introText =
+      "Notre équipe a besoin d'une information complémentaire pour poursuivre le traitement de votre dossier.";
+    ctaLabel = "Répondre sur mon espace de suivi";
+    highlightLabel = "Demande de notre équipe";
+    highlightText = messagePreview || "Merci de nous transmettre les informations complémentaires demandées.";
+    showQrInEmail = false;
+    plainTextLines = [highlightText];
+  } else if (eventType === "TICKET_AGENCY_INSTRUCTIONS") {
+    subject = `[${companyName}] Prise en charge en agence — Dossier ${ticket.reference}`;
+    eventHeadline = "Votre prise en charge en agence est prête";
+    introText =
+      "Présentez simplement votre QR code ou votre référence à l'accueil afin que l'équipe reprenne votre dossier sans que vous ayez à tout réexpliquer.";
+    ctaLabel = "Voir mon dossier et mes agences";
+    showQrInEmail = true;
+  } else if (eventType === "TICKET_RESOLVED") {
+    subject = `[${companyName}] Votre dossier ${ticket.reference} est déclaré résolu`;
+    eventHeadline = "Votre problème a été déclaré résolu";
+    introText =
+      "Vérifiez que tout est en ordre : vous pouvez confirmer la résolution en un clic ou contester si le problème persiste pour rouvrir immédiatement ce même dossier.";
+    ctaLabel = "Confirmer ou contester la résolution";
+    highlightLabel = "Résumé de la résolution";
+    highlightText = resolutionSummary || ticket.resolutionSummary || "Votre dossier a été traité par notre équipe.";
+    showQrInEmail = false;
+    showCsatBlock = false;
+    plainTextLines = [highlightText, deadlineText ? `Clôture automatique prévue le ${deadlineText}.` : null].filter(Boolean);
+  } else if (eventType === "TICKET_AUTO_CLOSE_REMINDER") {
+    subject = `[${companyName}] Rappel avant clôture automatique — Dossier ${ticket.reference}`;
+    eventHeadline = "Rappel avant clôture automatique";
+    introText =
+      "Votre dossier a été déclaré résolu. Si le problème n'est pas entièrement réglé, vous pouvez encore le rouvrir en un clic avant sa clôture automatique.";
+    ctaLabel = "Confirmer ou contester maintenant";
+    highlightLabel = "Échéance de clôture";
+    highlightText = deadlineText
+      ? `Sans retour de votre part, ce dossier sera clôturé automatiquement le ${deadlineText}.`
+      : "Sans retour de votre part, ce dossier sera prochainement clôturé automatiquement.";
+    showQrInEmail = false;
+    plainTextLines = [highlightText];
+  } else if (eventType === "TICKET_CLOSED") {
+    subject = `[${companyName}] Dossier ${ticket.reference} clôturé — Votre avis compte`;
+    eventHeadline = "Votre dossier est désormais clôturé";
+    introText =
+      "Merci d'avoir fait confiance à notre équipe. Vous pouvez consulter l'historique complet à tout moment depuis votre espace de suivi.";
+    ctaLabel = "Consulter l'historique du dossier";
+    showQrInEmail = false;
+    showCsatBlock = !alreadyRated;
+  } else {
+    subject = `[${companyName}] Nouveau message sur votre dossier ${ticket.reference}`;
+    eventHeadline = `Nouveau message de ${companyName}`;
+    introText = "Un conseiller a ajouté une mise à jour publique sur votre dossier de suivi.";
+    ctaLabel = "Lire et répondre";
+    highlightLabel = "Message de notre équipe";
+    highlightText = messagePreview || null;
+    showQrInEmail = false;
+    plainTextLines = [messagePreview].filter(Boolean);
+  }
+
+  let qrPngBuffer = null;
+  if (showQrInEmail) {
+    try {
+      qrPngBuffer = generateQrPngBuffer(`zalisk:ticket:${ticket.reference}`, { scale: 6, margin: 3 });
+    } catch (qrErr) {
+      logger.warn(`[Worker:Notifications] QR PNG generation skipped for ${ticket.reference}: ${qrErr.message}`);
+    }
+  }
+
+  const emailRes = await sendTicketCustomerEmail({
+    to: recipient,
+    subject,
+    companyName,
+    companySupportEmail: ticket.workspace.supportEmail || null,
+    companySupportPhone: ticket.workspace.supportPhone || null,
+    companyOpeningHours: ticket.workspace.openingHours || null,
+    customerName: ticket.customerName || "",
+    eventHeadline,
+    introText,
+    ticketReference: ticket.reference,
+    ticketTitle: ticket.title,
+    statusLabel,
+    handlingModeLabel,
+    openedAtLabel,
+    highlightLabel,
+    highlightText,
+    deadlineText: eventType === "TICKET_RESOLVED" ? deadlineText : null,
+    agency:
+      activeEst && (ticket.handlingMode === "IN_AGENCY" || ticket.handlingMode === "HYBRID" || eventType === "TICKET_AGENCY_INSTRUCTIONS")
+        ? activeEst
+        : null,
+    trackingUrl,
+    ctaLabel,
+    qrPngBuffer,
+    showCsatBlock,
+    plainTextLines,
+  });
+
+  if (!emailRes.success && emailRes.temporary) {
+    if (emailRes.status === 429) {
+      throw new RateLimitError(emailRes.error || "Rate limit fournisseur email", emailRes.retryAfterMs || 60000);
+    }
+    throw new Error(emailRes.error || "Erreur temporaire d'envoi email ticket");
+  }
+
+  logger.info(
+    `[Worker:Notifications] Email ticket (${eventType}) -> ${maskEmail(recipient)} | ref=${ticket.reference} | success=${Boolean(
+      emailRes.success
+    )} | simulated=${Boolean(emailRes.data?.simulated)}`
+  );
+
+  return {
+    success: Boolean(emailRes.success),
+    reference: ticket.reference,
+    eventType,
+    simulated: Boolean(emailRes.data?.simulated),
+    providerId: emailRes.data?.id || null,
+  };
+}
+
 export async function processNotificationJob(job) {
   if (job?.name === NOTIFICATION_JOB_TYPES.CUSTOMER_REPLY_ALERT) {
     return processCustomerReplyAlertJob(job);
@@ -388,6 +622,9 @@ export async function processNotificationJob(job) {
   }
   if (job?.name === NOTIFICATION_JOB_TYPES.CONVERSATION_COLLABORATION_ALERT) {
     return processConversationCollaborationAlertJob(job);
+  }
+  if (job?.name === NOTIFICATION_JOB_TYPES.TICKET_CUSTOMER_EMAIL) {
+    return processTicketCustomerEmailJob(job);
   }
 
   const startTime = Date.now();

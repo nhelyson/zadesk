@@ -10,6 +10,12 @@ services:
     depends_on:
       - frontend
       - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
       - zadesk-network
 
@@ -34,6 +40,12 @@ services:
       - TURNSTILE_BYPASS_DEV=${TURNSTILE_BYPASS_DEV:-true}
     depends_on:
       - backend
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
       - zadesk-network
 
@@ -76,17 +88,43 @@ services:
       - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
       - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
       - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:support@zalisk.com}
+      - CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-}
+      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:-}
+      - CF_AI_EMBEDDING_MODEL=${CF_AI_EMBEDDING_MODEL:-@cf/baai/bge-m3}
+      - CF_AI_CHAT_MODEL=${CF_AI_CHAT_MODEL:-@cf/meta/llama-3.3-70b-instruct-fp8-fast}
+      - CF_AI_VISION_MODEL=${CF_AI_VISION_MODEL:-@cf/meta/llama-3.2-11b-vision-instruct}
+      - RAG_ENABLED=${RAG_ENABLED:-false}
+      - VISION_ENABLED=${VISION_ENABLED:-false}
+      - VISION_MAX_FILE_SIZE_MB=${VISION_MAX_FILE_SIZE_MB:-10}
+      - VISION_MAX_PDF_PAGES=${VISION_MAX_PDF_PAGES:-10}
+      - VISION_MAX_VISION_PAGES=${VISION_MAX_VISION_PAGES:-5}
+      - MONGODB_RAG_URI=${MONGODB_RAG_URI:-}
+      - MONGO_RAG_DB=${MONGO_RAG_DB:-zalisk_rag}
+      - RAG_STORAGE_PATH=/data/rag-docs
+      - RAG_TMP_PATH=/tmp/rag-work
+      - RAG_MAX_FILE_SIZE_MB=${RAG_MAX_FILE_SIZE_MB:-20}
+      - RAG_URL_FETCH_TIMEOUT_MS=${RAG_URL_FETCH_TIMEOUT_MS:-10000}
     volumes:
       - ./backend/src:/app/src
       - ./backend/prisma:/app/prisma
       - ./backend/tests:/app/tests
+      - chat_uploads:/app/uploads
+      - rag_documents:/data/rag-docs
+      - rag_tmp:/tmp/rag-work
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
       - zadesk-network
+      - rag-network
 
   worker:
     build:
@@ -117,11 +155,18 @@ services:
       - ./backend/src:/app/src
       - ./backend/prisma:/app/prisma
       - ./backend/tests:/app/tests
+      - chat_uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "src/workers/workerHealthcheck.js"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
     networks:
       - zadesk-network
 
@@ -131,7 +176,7 @@ services:
     restart: unless-stopped
     command: >
       redis-server
-      --maxmemory 128mb
+      --maxmemory 256mb
       --maxmemory-policy noeviction
       --appendonly yes
       --appendfsync everysec
@@ -163,12 +208,171 @@ services:
     networks:
       - zadesk-network
 
+  # ============================================================================
+  # INFRASTRUCTURE RAG ISOLÉE (MongoDB Community 9.0.8 + mongot 1.79.1 + Worker)
+  # ============================================================================
+
+  mongo-secrets-init:
+    image: node:22-alpine
+    container_name: zadesk-mongo-secrets-init
+    restart: "no"
+    environment:
+      - MONGO_MONGOT_PASSWORD=${MONGO_MONGOT_PASSWORD}
+    volumes:
+      - mongodb_secrets:/etc/mongodb-secrets
+      - mongot_data:/var/lib/mongot
+      - ./docker/mongodb/init-secrets.sh:/init-secrets.sh:ro
+    entrypoint: ["/bin/sh", "/init-secrets.sh"]
+    networks:
+      - rag-network
+
+  mongodb-rag:
+    image: mongodb/mongodb-community-server:9.0.8-ubi9-slim
+    container_name: zadesk-mongodb-rag
+    restart: unless-stopped
+    mem_limit: 1024m
+    command: ["mongod", "--config", "/etc/mongod.conf"]
+    environment:
+      - MONGODB_INITDB_ROOT_USERNAME=${MONGO_ROOT_USER:-zalisk_mongo_admin}
+      - MONGODB_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD}
+    volumes:
+      - mongodb_data:/data/db
+      - mongodb_config:/data/configdb
+      - mongodb_secrets:/etc/mongodb-secrets:ro
+      - ./docker/mongodb/mongod.conf:/etc/mongod.conf:ro
+    depends_on:
+      mongo-secrets-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "if (db.adminCommand({ ping: 1 }).ok !== 1) quit(1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - rag-network
+
+  mongo-init:
+    image: mongodb/mongodb-community-server:9.0.8-ubi9-slim
+    container_name: zadesk-mongo-init
+    restart: "no"
+    environment:
+      - MONGO_ROOT_USER=${MONGO_ROOT_USER:-zalisk_mongo_admin}
+      - MONGO_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD}
+      - MONGO_MONGOT_USER=${MONGO_MONGOT_USER:-mongotUser}
+      - MONGO_MONGOT_PASSWORD=${MONGO_MONGOT_PASSWORD}
+      - MONGO_RAG_DB=${MONGO_RAG_DB:-zalisk_rag}
+      - MONGO_RAG_APP_USER=${MONGO_RAG_APP_USER:-zalisk_rag_app}
+      - MONGO_RAG_APP_PASSWORD=${MONGO_RAG_APP_PASSWORD}
+    volumes:
+      - ./docker/mongodb/init-rs.sh:/init-rs.sh:ro
+    entrypoint: ["/usr/bin/bash", "/init-rs.sh"]
+    depends_on:
+      mongodb-rag:
+        condition: service_healthy
+    networks:
+      - rag-network
+
+  mongot-rag:
+    image: mongodb/mongodb-community-search:1.79.1
+    container_name: zadesk-mongot-rag
+    restart: unless-stopped
+    user: "1000:1000"
+    mem_limit: 1536m
+    entrypoint: ["/mongot-on-prem/mongot", "--config", "/etc/mongot/config.yml"]
+    environment:
+      - JAVA_OPTS=-Xms256m -Xmx768m
+    volumes:
+      - mongot_data:/var/lib/mongot
+      - mongodb_secrets:/etc/mongot/secrets:ro
+      - ./docker/mongot/config.yml:/etc/mongot/config.yml:ro
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health | grep -q SERVING"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 35s
+    networks:
+      - rag-network
+
+  rag-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: zadesk-rag-worker
+    restart: unless-stopped
+    user: "1000:1000"
+    mem_limit: 512m
+    command: ["node", "src/workers/ragWorkerRunner.js"]
+    environment:
+      - NODE_ENV=production
+      - NODE_OPTIONS=--max-old-space-size=384
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-zadesk}:${POSTGRES_PASSWORD:-zadesk_password}@postgres:5432/${POSTGRES_DB:-zadesk}?schema=public
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-}
+      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:-}
+      - CF_AI_EMBEDDING_MODEL=${CF_AI_EMBEDDING_MODEL:-@cf/baai/bge-m3}
+      - CF_AI_CHAT_MODEL=${CF_AI_CHAT_MODEL:-@cf/meta/llama-3.3-70b-instruct-fp8-fast}
+      - CF_AI_VISION_MODEL=${CF_AI_VISION_MODEL:-@cf/meta/llama-3.2-11b-vision-instruct}
+      - RAG_ENABLED=${RAG_ENABLED:-false}
+      - VISION_ENABLED=${VISION_ENABLED:-false}
+      - VISION_MAX_FILE_SIZE_MB=${VISION_MAX_FILE_SIZE_MB:-10}
+      - VISION_MAX_PDF_PAGES=${VISION_MAX_PDF_PAGES:-10}
+      - VISION_MAX_VISION_PAGES=${VISION_MAX_VISION_PAGES:-5}
+      - MONGODB_RAG_URI=${MONGODB_RAG_URI:-}
+      - MONGO_RAG_DB=${MONGO_RAG_DB:-zalisk_rag}
+      - RAG_STORAGE_PATH=/data/rag-docs
+      - RAG_TMP_PATH=/tmp/rag-work
+      - RAG_WORKER_CONCURRENCY=${RAG_WORKER_CONCURRENCY:-2}
+      - RAG_MAX_FILE_SIZE_MB=${RAG_MAX_FILE_SIZE_MB:-20}
+      - RAG_URL_FETCH_TIMEOUT_MS=${RAG_URL_FETCH_TIMEOUT_MS:-10000}
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/prisma:/app/prisma
+      - chat_uploads:/app/uploads:ro
+      - rag_documents:/data/rag-docs
+      - rag_tmp:/tmp/rag-work
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "src/workers/ragWorkerHealthcheck.js"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - zadesk-network
+      - rag-network
+
 volumes:
   postgres_data:
     driver: local
   redis_data:
     driver: local
+  chat_uploads:
+    driver: local
+  mongodb_data:
+    driver: local
+  mongodb_config:
+    driver: local
+  mongot_data:
+    driver: local
+  mongodb_secrets:
+    driver: local
+  rag_documents:
+    driver: local
+  rag_tmp:
+    driver: local
 
 networks:
   zadesk-network:
     driver: bridge
+  rag-network:
+    driver: bridge
+    internal: true

@@ -20,6 +20,11 @@ import {
   matchesConversationFilter,
   matchesConversationSearch,
   getConversationPreview,
+  normalizeWorkspaceTicketToPulse,
+  normalizeAgentTicketToPulse,
+  applyIncomingPulseEventToTickets,
+  matchesTicketFilter,
+  matchesTicketSearch,
 } from '../pulseState.ts';
 
 test('1. Constellation layout places 28 conversations across 4 categories with zero node overlaps', () => {
@@ -247,4 +252,85 @@ test('5. 3D status layout places 24 conversations without overlap, preserves pos
     camLarge.cameraPos.z - camLarge.target.z
   );
   assert.ok(distSmall < distLarge, `Expected dynamic camera closer for 2 nodes (${distSmall}) than 24 nodes (${distLarge})`);
+});
+
+test('6. Unified Pulse ticket normalization, filters, search, and real-time SSE deduplication', () => {
+  const wsTicket = normalizeWorkspaceTicketToPulse({
+    id: 'ZDK-1001',
+    ticketId: 'tkt-1',
+    reference: 'ZDK-1001',
+    title: 'Panne critique paiement',
+    description: 'Facture bloquée depuis ce matin',
+    category: 'Facturation',
+    priority: 'URGENT',
+    status: 'PENDING_ASSIGNMENT',
+    customerName: 'Aline Mbemba',
+    assignedAgentId: null,
+    assignedAgent: 'Non assigné',
+    conversationId: 'conv-42',
+    conversation: { id: 'conv-42', status: 'RESOLVED' },
+    slaDueAt: '2026-12-14T12:00:00.000Z',
+    createdAtIso: '2026-12-13T10:00:00.000Z',
+    updatedAtIso: '2026-12-13T10:00:00.000Z',
+  });
+
+  assert.ok(wsTicket);
+  assert.equal(wsTicket.id, 'tkt-1');
+  assert.equal(wsTicket.reference, 'ZDK-1001');
+  assert.equal(wsTicket.assignedAgentId, null);
+  assert.equal(wsTicket.conversationId, 'conv-42');
+  assert.equal(wsTicket.conversationStatus, 'RESOLVED');
+  assert.equal(matchesTicketFilter(wsTicket, 'PENDING_ASSIGNMENT'), true);
+  assert.equal(matchesTicketFilter(wsTicket, 'ACTIVE'), true);
+  assert.equal(matchesTicketFilter(wsTicket, 'RESOLVED'), false);
+  assert.equal(matchesTicketFilter(wsTicket, 'UNREAD'), false);
+  assert.equal(matchesTicketSearch(wsTicket, 'ZDK-1001'), true);
+  assert.equal(matchesTicketSearch(wsTicket, 'Mbemba'), true);
+
+  // Agent normalization preserves READ_ONLY share access
+  const sharedTicket = normalizeAgentTicketToPulse(
+    {
+      id: 'tkt-2',
+      reference: 'ZDK-1002',
+      title: 'Dossier partagé',
+      priority: 'MEDIUM',
+      status: 'IN_PROGRESS',
+      customerName: 'Jean-Luc',
+      assignedAgentId: 'agent-other',
+      shareInfo: { accessLevel: 'READ_ONLY' },
+    },
+    { isShared: true, currentUserId: 'agent-me' }
+  );
+  assert.equal(sharedTicket.isShared, true);
+  assert.equal(sharedTicket.myAccessLevel, 'READ_ONLY');
+  assert.equal(matchesTicketFilter(sharedTicket, 'IN_PROGRESS'), true);
+
+  // Real-time SSE updates: TICKET_CREATED deduplicates, TICKET_STATUS_CHANGED & TICKET_REASSIGNED update in place
+  let list = [wsTicket];
+  list = applyIncomingPulseEventToTickets(list, {
+    type: 'TICKET_CREATED',
+    ticketId: 'tkt-1',
+    reference: 'ZDK-1001',
+    title: 'Doublon ignoré',
+  });
+  assert.equal(list.length, 1, 'Duplicate TICKET_CREATED must never create a second node');
+
+  list = applyIncomingPulseEventToTickets(list, {
+    type: 'TICKET_REASSIGNED',
+    ticketId: 'tkt-1',
+    assignedAgentId: 'agent-7',
+    assignedAgentName: 'Paul Agent',
+    status: 'OPEN',
+  });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].assignedAgentId, 'agent-7');
+  assert.equal(list[0].status, 'OPEN');
+
+  list = applyIncomingPulseEventToTickets(list, {
+    type: 'TICKET_STATUS_CHANGED',
+    ticketId: 'tkt-1',
+    status: 'RESOLVED',
+  });
+  assert.equal(list[0].status, 'RESOLVED');
+  assert.equal(matchesTicketFilter(list[0], 'RESOLVED'), true);
 });

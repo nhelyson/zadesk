@@ -180,14 +180,14 @@ export default function AgentProfilePage() {
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3 border-b border-[#E5E4DF] pb-3">
         <span className="text-xs text-slate-500">
-          Rôle actif : <strong className="text-[#0D1B3D]">{userRole}</strong>
+          Rôle actif : <strong className="text-[#0D1B3D] font-medium">{userRole}</strong>
         </span>
         <button
           type="button"
           onClick={() => fetchProfile()}
-          className="h-9 px-3 rounded-lg bg-white hover:bg-[#F4F3EF] text-slate-600 border border-[#E5E4DF] cursor-pointer flex items-center gap-1.5 text-xs font-medium"
+          className="h-8 px-2.5 rounded-md bg-white hover:bg-[#FAFAF8] text-slate-600 border border-[#E5E4DF] cursor-pointer flex items-center gap-1.5 text-xs font-medium"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#0D1B3D]' : ''}`} />
           <span>Actualiser</span>
@@ -195,7 +195,7 @@ export default function AgentProfilePage() {
       </div>
 
       {/* Bloc 1 : Présence détectée & État administratif (lecture seule) */}
-      <div className="rounded-xl bg-white border border-[#E5E4DF] overflow-hidden">
+      <div className="rounded-lg bg-white border border-[#E5E4DF] overflow-hidden">
         <div className="px-5 py-3 flex items-center justify-between border-b border-[#E5E4DF]">
           <div className="flex items-center gap-2">
             <User className="w-4 h-4 text-slate-400" />

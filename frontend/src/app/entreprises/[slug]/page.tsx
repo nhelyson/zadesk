@@ -54,7 +54,7 @@ export default async function CompanyProfilePage({ params }: PageProps) {
   return (
     <div
       style={brandStyles}
-      className="h-[100dvh] max-h-[100dvh] flex flex-col bg-[#F5F5F7] text-[#1D1D1F] overflow-hidden antialiased"
+      className="h-[100dvh] max-h-[100dvh] flex flex-col bg-[#FAFAF8] text-[#0D1B3D] overflow-hidden antialiased"
     >
       {/* 1. Main Full-Screen Conversational Experience (with integrated SAV header) */}
       <CompanyConversationalView company={company} />

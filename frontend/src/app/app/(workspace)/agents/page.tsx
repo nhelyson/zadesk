@@ -468,7 +468,7 @@ export default function AgentsPage() {
             onClick={() => loadData(true)}
             disabled={refreshing || loading}
             title="Actualiser"
-            className="w-9 h-9 rounded-lg bg-white hover:bg-[#F4F3EF] text-slate-600 border border-[#E5E4DF] transition-colors flex items-center justify-center cursor-pointer"
+            className="w-8 h-8 rounded-md bg-white hover:bg-[#FAFAF8] text-slate-600 border border-[#E5E4DF] transition-colors flex items-center justify-center cursor-pointer"
           >
             <RefreshCw
               className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-[#0D1B3D]' : ''}`}
@@ -484,7 +484,7 @@ export default function AgentsPage() {
                 setInviteError(null);
                 setInviteModalOpen(true);
               }}
-              className="px-3.5 h-9 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-all flex items-center gap-1.5 cursor-pointer"
+              className="px-3 h-8 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-medium active:scale-[0.98] transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Inviter un conseiller</span>
@@ -619,21 +619,21 @@ export default function AgentsPage() {
               </p>
             </div>
           ) : (
-            <div className="rounded-2xl zalisk-surface overflow-hidden">
-              {/* Desktop Dense Directory Table (Linear / Apple depth — zéro carte dans la carte) */}
+            <div className="rounded-lg bg-white border border-[#E5E4DF] overflow-hidden">
+              {/* Desktop Dense Directory Table */}
               <div className="hidden lg:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-[#0D1B3D]/8 bg-[#F8F7F3]/90 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400">
-                      <th className="py-3 pl-5 pr-3">Collaborateur</th>
-                      <th className="py-3 px-3">Rôle</th>
-                      <th className="py-3 px-3">Présence & Dispo</th>
-                      <th className="py-3 px-3">Attribution auto</th>
-                      <th className="py-3 px-3">Compétences</th>
-                      <th className="py-3 pl-3 pr-5 text-right">Charge</th>
+                    <tr className="zalisk-table-head">
+                      <th className="py-2.5 pl-4 pr-3 font-medium">Collaborateur</th>
+                      <th className="py-2.5 px-3 font-medium">Rôle</th>
+                      <th className="py-2.5 px-3 font-medium">Présence & Dispo</th>
+                      <th className="py-2.5 px-3 font-medium">Attribution auto</th>
+                      <th className="py-2.5 px-3 font-medium">Compétences</th>
+                      <th className="py-2.5 pl-3 pr-4 text-right font-medium">Charge</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#0D1B3D]/6 text-xs">
+                  <tbody className="divide-y divide-[#ECEBE6] text-xs">
                     {filteredMembers.map((member) => {
                       const presenceInfo = PRESENCE_META[member.presence || 'OFFLINE'];
                       const availabilityInfo =
@@ -653,21 +653,21 @@ export default function AgentsPage() {
                           <td className="py-2.5 pl-4 pr-3">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <div className="relative shrink-0">
-                                <div className="w-8 h-8 rounded-full bg-[#0D1B3D] text-white flex items-center justify-center font-bold text-xs">
+                                <div className="w-7 h-7 rounded-md bg-[#0D1B3D] text-white flex items-center justify-center font-semibold text-[11px]">
                                   {member.name.charAt(0).toUpperCase()}
                                 </div>
                                 <span
-                                  className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-white ${presenceInfo.dotClass}`}
+                                  className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-white ${presenceInfo.dotClass}`}
                                   title={`Présence : ${presenceInfo.label}`}
                                 />
                               </div>
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="font-semibold text-[#0D1B3D] truncate">
+                                  <span className="font-medium text-[#0D1B3D] truncate">
                                     {member.name}
                                   </span>
                                   {member.accountStatus !== 'ACTIVE' && (
-                                    <span className={`text-[10px] font-semibold ${accountInfo.textClass}`}>
+                                    <span className={`text-[10.5px] font-medium ${accountInfo.textClass}`}>
                                       ({accountInfo.label})
                                     </span>
                                   )}
@@ -681,7 +681,7 @@ export default function AgentsPage() {
                           </td>
 
                           <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#FAFAF8] text-[#0D1B3D] border border-[#E5E4DF]">
+                            <span className="text-xs font-medium text-[#0D1B3D]">
                               {ROLE_LABELS[member.role]}
                             </span>
                             {member.title && (

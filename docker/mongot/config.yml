@@ -1,0 +1,33 @@
+# Configuration mongot (mongodb/mongodb-community-search:1.79.1) — Zalisk RAG
+# Reseau interne isole rag-network (sans exposition publique).
+# En production multi-hotes, activer TLS/mTLS sur scramAuth.tls et server.grpc.tls.
+
+syncSource:
+  replicaSet:
+    hostAndPort: "mongodb-rag:27017"
+    scramAuth:
+      username: mongotUser
+      authSource: admin
+      passwordFile: /etc/mongot/secrets/passwordFile
+      tls:
+        enabled: false
+
+storage:
+  dataPath: "/var/lib/mongot"
+
+server:
+  grpc:
+    address: "0.0.0.0:27028"
+    tls:
+      mode: "disabled"
+
+# Endpoints metrics & healthCheck non authentifies -> strictement limites a 127.0.0.1 dans le conteneur
+metrics:
+  enabled: true
+  address: "127.0.0.1:9946"
+
+healthCheck:
+  address: "127.0.0.1:8080"
+
+logging:
+  verbosity: INFO

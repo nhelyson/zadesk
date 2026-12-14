@@ -448,31 +448,31 @@ function BillingContent() {
           direct des quotas de votre espace
         </span>
         <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
+            <span>Paiements SasPay actifs</span>
+          </span>
           <button
             type="button"
             onClick={fetchBillingData}
             disabled={loading}
-            className="h-8 px-3 rounded-full bg-white hover:bg-[#F4F3EF] border border-[#E5E4DF] text-xs font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-2.5 rounded-md bg-white hover:bg-[#FAFAF8] border border-[#E5E4DF] text-xs font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <RefreshCcw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCcw className={`w-3 h-3 text-slate-400 ${loading ? 'animate-spin' : ''}`} />
             <span>Actualiser</span>
           </button>
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 bg-white px-3 h-8 rounded-full border border-[#E5E4DF]">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-            Paiements SasPay actifs
-          </span>
         </div>
       </div>
 
       {/* Recovery Card if SasPay payment interrupted */}
       {showRecoveryCard && uncompletedPlan && (
-        <div className="bg-white rounded-[24px] border border-[#E5E4DF] p-6 sm:p-7 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-[#E5E4DF]">
+        <div className="bg-white rounded-lg border border-[#E5E4DF] p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-[#ECEBE6]">
             <div className="space-y-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 block">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400 block">
                 Règlement en attente
               </span>
-              <h2 className="text-lg sm:text-xl font-bold text-[#0D1B3D] tracking-tight">
+              <h2 className="text-base font-semibold text-[#0D1B3D] tracking-tight">
                 Paiement non finalisé pour la formule {uncompletedPlan.name}
               </h2>
               <p className="text-xs text-slate-500 leading-relaxed max-w-2xl">
@@ -485,7 +485,7 @@ function BillingContent() {
               </p>
             </div>
 
-            <span className="px-3 py-1 rounded-full bg-[#F4F3EF] border border-[#E5E4DF] text-[#0D1B3D] text-xs font-mono font-semibold self-start shrink-0">
+            <span className="text-xs font-mono font-medium text-slate-600 self-start shrink-0">
               0 FCFA prélevé
             </span>
           </div>
@@ -495,7 +495,7 @@ function BillingContent() {
               type="button"
               onClick={() => handleStartCheckout(uncompletedPlan)}
               disabled={initiatingPayment}
-              className="inline-flex items-center justify-center gap-2 px-5 h-10 rounded-full bg-[#0D1B3D] text-white font-semibold text-xs hover:bg-[#152C61] active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center justify-center gap-2 px-4 h-8 rounded-md bg-[#0D1B3D] text-white font-medium text-xs hover:bg-[#152C61] active:scale-[0.98] transition-colors cursor-pointer disabled:opacity-50"
             >
               <span>
                 {initiatingPayment
@@ -505,18 +505,18 @@ function BillingContent() {
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => router.push('/app')}
-                className="px-4 h-10 rounded-full bg-[#FAFAF8] hover:bg-[#F4F3EF] border border-[#E5E4DF] text-[#0D1B3D] font-medium text-xs cursor-pointer"
+                className="px-3 h-8 rounded-md bg-white hover:bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D] font-medium text-xs cursor-pointer"
               >
                 Tableau de bord
               </button>
               <button
                 type="button"
                 onClick={() => setDismissRecoveryNotice(true)}
-                className="text-xs text-slate-400 hover:text-slate-700 px-2 py-1 cursor-pointer"
+                className="text-xs text-slate-500 hover:text-[#0D1B3D] px-2 py-1 cursor-pointer"
               >
                 Masquer
               </button>
@@ -615,16 +615,16 @@ function BillingContent() {
       )}
 
       {/* LIVE QUOTA COCKPIT */}
-      <div className="gsap-billing-fade bg-white rounded-xl border border-[#E5E4DF] overflow-hidden">
+      <div className="gsap-billing-fade bg-white rounded-lg border border-[#E5E4DF] overflow-hidden">
         <div className="grid grid-cols-1 lg:grid-cols-12">
           {/* Left: SVG Ring Gauge + Active Plan Summary */}
-          <div className="lg:col-span-4 p-6 sm:p-7 bg-[#FAFAF8] border-b lg:border-b-0 lg:border-r border-[#E5E4DF] flex flex-col justify-between gap-6">
-            <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white border border-[#E5E4DF] text-[11px] font-semibold text-[#0D1B3D]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
-                Formule active
+          <div className="lg:col-span-4 p-5 sm:p-6 bg-[#FAFAF8] border-b lg:border-b-0 lg:border-r border-[#E5E4DF] flex flex-col justify-between gap-5">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
+                <span>Formule active</span>
               </div>
-              <h2 className="text-xl font-bold text-[#0D1B3D] tracking-tight pt-1">
+              <h2 className="text-lg font-semibold text-[#0D1B3D] tracking-tight font-display">
                 {currentPlanInfo.name}
               </h2>
               <p className="text-xs text-slate-500">
@@ -702,7 +702,7 @@ function BillingContent() {
               <button
                 type="button"
                 onClick={() => setSelectedPlan(nextRecommendedPlan)}
-                className="w-full h-9 rounded-full bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                className="w-full h-8 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors active:scale-[0.98] cursor-pointer"
               >
                 <span>Évoluer vers {nextRecommendedPlan.name}</span>
                 <ChevronRight className="w-3.5 h-3.5" />

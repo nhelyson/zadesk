@@ -1,9 +1,12 @@
 'use client';
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import {
   ArrowLeft,
   ArrowDown,
+  ArrowUpRight,
+  BookOpen,
   Bot,
   Check,
   CheckCircle2,
@@ -12,11 +15,12 @@ import {
   CornerUpLeft,
   ExternalLink,
   FileText,
-  Info,
   Layers,
   Lock,
   Mail,
   MessageSquare,
+  MoreHorizontal,
+  PanelRight,
   Paperclip,
   Phone,
   Plus,
@@ -24,8 +28,10 @@ import {
   RotateCcw,
   Search,
   Send,
+  Settings,
   ShieldAlert,
   Smile,
+  Sparkles,
   User,
   UserCheck,
   X,
@@ -56,6 +62,9 @@ export interface ConversationThreadPaneProps {
   onOpenPulseForConv: () => void;
   showContextDrawer: boolean;
   onToggleContextDrawer: () => void;
+  onOpenCopilotPanel?: () => void;
+  copilotActive?: boolean;
+  hasCopilotSignal?: boolean;
   onUpdateStatus: (status: 'ACTIVE' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED') => void;
   onMarkUnread: () => void;
   onSendMessage: (payload: {
@@ -71,6 +80,18 @@ export interface ConversationThreadPaneProps {
   injectedCannedSnippet: { id: number; text: string } | null;
   sendFeedback?: { type: 'success' | 'error'; text: string } | null;
   onDismissFeedback?: () => void;
+  isEmptyWorkspace?: boolean;
+  workspaceSlug?: string;
+  workspaceName?: string;
+  canConfigure?: boolean;
+  workspaceAutonomyMode?: 'COPILOT' | 'CONTROLLED_AUTOMATION' | 'ADVANCED_AUTONOMY';
+  onToggleAiPause?: (paused: boolean) => void;
+  aiPauseBusy?: boolean;
+  onTakeOverConversation?: () => void;
+  onAcceptHandoffProposal?: () => void;
+  onDeclineHandoffProposal?: () => void;
+  onProposeConversationHandoff?: () => void;
+  supervisionBusy?: boolean;
 }
 
 const MAX_FILES = 5;
@@ -137,12 +158,12 @@ function getAssigneeDisplay(agent: AgentConversationItem['assignedAgent']): stri
 function getHeaderStatusInfo(status: string): { label: string; dotClass: string; textClass: string } {
   switch (status) {
     case 'WAITING_CUSTOMER':
-      return { label: 'En attente client', dotClass: 'bg-amber-500', textClass: 'text-amber-700' };
+      return { label: 'En attente', dotClass: 'bg-amber-500', textClass: 'text-[#713F12]' };
     case 'RESOLVED':
     case 'CLOSED':
-      return { label: 'Résolue', dotClass: 'bg-slate-400', textClass: 'text-slate-500' };
+      return { label: 'Résolue', dotClass: 'bg-[#9CA3AF]', textClass: 'text-[#6B7280]' };
     default:
-      return { label: 'Active', dotClass: 'bg-emerald-500', textClass: 'text-emerald-700' };
+      return { label: 'Ouverte', dotClass: 'bg-[#047857]', textClass: 'text-[#047857]' };
   }
 }
 
@@ -155,6 +176,9 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
   onOpenPulseForConv,
   showContextDrawer,
   onToggleContextDrawer,
+  onOpenCopilotPanel,
+  copilotActive = false,
+  hasCopilotSignal = false,
   onUpdateStatus,
   onMarkUnread,
   onSendMessage,
@@ -165,6 +189,18 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
   injectedCannedSnippet,
   sendFeedback,
   onDismissFeedback,
+  isEmptyWorkspace = false,
+  workspaceSlug,
+  workspaceName,
+  canConfigure = false,
+  workspaceAutonomyMode = 'COPILOT',
+  onToggleAiPause,
+  aiPauseBusy = false,
+  onTakeOverConversation,
+  onAcceptHandoffProposal,
+  onDeclineHandoffProposal,
+  onProposeConversationHandoff,
+  supervisionBusy = false,
 }) => {
   const [composerText, setComposerText] = useState('');
   const [isInternalNote, setIsInternalNote] = useState(false);
@@ -176,6 +212,8 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
   const [inThreadSearchOpen, setInThreadSearchOpen] = useState(false);
   const [inThreadSearch, setInThreadSearch] = useState('');
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [showStructuredBrief, setShowStructuredBrief] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ url: string; name: string } | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -184,8 +222,27 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const prevConvIdRef = useRef<string | null>(null);
   const prevMsgCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [moreMenuOpen]);
 
   useEffect(() => {
     if (!conversation?.id) return;
@@ -194,6 +251,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
     setComposerError(null);
     setInThreadSearch('');
     setInThreadSearchOpen(false);
+    setMoreMenuOpen(false);
 
     if (typeof window !== 'undefined') {
       try {
@@ -219,7 +277,9 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
 
   useEffect(() => {
     if (!injectedCannedSnippet?.text) return;
-    setComposerText((prev) => (prev ? `${prev}\n${injectedCannedSnippet.text}` : injectedCannedSnippet.text));
+    setComposerText((prev) =>
+      prev ? `${prev}\n${injectedCannedSnippet.text}` : injectedCannedSnippet.text
+    );
     textareaRef.current?.focus();
   }, [injectedCannedSnippet]);
 
@@ -293,7 +353,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
     setComposerText(val);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 140)}px`;
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 150)}px`;
     }
     if (!isInternalNote && conversation?.myAccessLevel !== 'READ_ONLY') {
       onTypingChange(Boolean(val.trim()));
@@ -353,14 +413,124 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
   }, [conversation?.messages, inThreadSearch]);
 
   if (!conversation) {
+    if (isEmptyWorkspace && canConfigure) {
+      const publicPath = workspaceSlug ? `/entreprises/${workspaceSlug}` : null;
+      return (
+        <section className="flex-1 h-full overflow-y-auto bg-[#FAFAF8] p-6 sm:p-10 flex items-center justify-center">
+          <div className="w-full max-w-lg bg-white border border-[#E5E5E0] rounded-lg overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E5E5E0]">
+              <h3 className="font-display text-[16px] font-semibold text-[#0D1B3D] tracking-[-0.015em]">
+                {workspaceName
+                  ? `${workspaceName} est prêt à recevoir vos clients`
+                  : 'Votre boîte de réception est prête'}
+              </h3>
+              <p className="text-[12.5px] text-[#4B5563] mt-1 leading-relaxed">
+                Les échanges envoyés depuis votre guichet public apparaîtront ici en temps réel, avec le Copilote IA et l&apos;historique client.
+              </p>
+            </div>
+
+            <div className="divide-y divide-[#E5E5E0] text-xs">
+              {publicPath && (
+                <a
+                  href={publicPath}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#FAFAF8] transition-colors group"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-7 h-7 rounded-md bg-[#0D1B3D] text-white flex items-center justify-center shrink-0">
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-medium text-[#0D1B3D] group-hover:underline">
+                        Ouvrir et tester votre guichet public
+                      </div>
+                      <div className="text-[11px] font-mono text-[#6B7280] truncate">
+                        {publicPath}
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#0D1B3D] shrink-0" />
+                </a>
+              )}
+
+              <Link
+                href="/app/knowledge"
+                className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#FAFAF8] transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-7 h-7 rounded-md bg-[#F3F3EF] border border-[#E5E5E0] text-[#0D1B3D] flex items-center justify-center shrink-0">
+                    <BookOpen className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-medium text-[#0D1B3D] group-hover:underline">
+                      Importer vos documents dans Connaissances
+                    </div>
+                    <div className="text-[11px] text-[#6B7280] truncate">
+                      Tarifs, conditions de retour, procédures SAV pour alimenter l&apos;assistant
+                    </div>
+                  </div>
+                </div>
+                <ArrowUpRight className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#0D1B3D] shrink-0" />
+              </Link>
+
+              <Link
+                href="/app/agents"
+                className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#FAFAF8] transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-7 h-7 rounded-md bg-[#F3F3EF] border border-[#E5E5E0] text-[#0D1B3D] flex items-center justify-center shrink-0">
+                    <UserCheck className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-medium text-[#0D1B3D] group-hover:underline">
+                      Inviter votre équipe SAV
+                    </div>
+                    <div className="text-[11px] text-[#6B7280] truncate">
+                      Conseillers, rôles, capacités et routage par compétences
+                    </div>
+                  </div>
+                </div>
+                <ArrowUpRight className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#0D1B3D] shrink-0" />
+              </Link>
+
+              <Link
+                href="/app/settings"
+                className="px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-[#FAFAF8] transition-colors group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-7 h-7 rounded-md bg-[#F3F3EF] border border-[#E5E5E0] text-[#0D1B3D] flex items-center justify-center shrink-0">
+                    <Settings className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="font-medium text-[#0D1B3D] group-hover:underline">
+                      Personnaliser la page entreprise et les horaires
+                    </div>
+                    <div className="text-[11px] text-[#6B7280] truncate">
+                      Logo, charte, coordonnées et réponses rapides
+                    </div>
+                  </div>
+                </div>
+                <ArrowUpRight className="w-3.5 h-3.5 text-[#6B7280] group-hover:text-[#0D1B3D] shrink-0" />
+              </Link>
+            </div>
+          </div>
+        </section>
+      );
+    }
+
     return (
-      <section className="flex-1 h-full flex flex-col items-center justify-center bg-[#F9F8F5] p-8 text-center">
-        <div className="w-12 h-12 rounded-full bg-white border border-[#E5E4DF] flex items-center justify-center text-[#0D1B3D] mb-3">
-          <MessageSquare className="w-5 h-5" />
+      <section className="flex-1 h-full flex flex-col items-center justify-center bg-white p-8 text-center">
+        <div className="w-10 h-10 rounded-md bg-[#FAFAF8] border border-[#E5E5E0] flex items-center justify-center text-[#0D1B3D] mb-3">
+          <MessageSquare className="w-4 h-4" />
         </div>
-        <h3 className="text-sm font-bold text-[#0D1B3D]">Sélectionnez une conversation</h3>
-        <p className="text-xs text-slate-500 max-w-sm mt-1 leading-relaxed">
-          Choisissez une discussion à gauche ou passez en mode <strong>Pulse</strong> pour suivre les demandes en direct.
+        <h3 className="font-display text-[15px] font-semibold text-[#0D1B3D]">
+          {isEmptyWorkspace ? 'Aucune conversation pour le moment' : 'Sélectionnez une conversation'}
+        </h3>
+        <p className="text-[12.5px] text-[#6B7280] max-w-sm mt-1 leading-relaxed">
+          {isEmptyWorkspace
+            ? 'Dès qu’un client vous écrit depuis votre guichet public, son échange apparaît ici en temps réel.'
+            : 'Choisissez un dossier dans la liste de gauche ou explorez la carte Pulse.'}
         </p>
       </section>
     );
@@ -369,10 +539,11 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
   const isReadOnly = conversation.myAccessLevel === 'READ_ONLY';
   const assigneeName = getAssigneeDisplay(conversation.assignedAgent);
   const statusInfo = getHeaderStatusInfo(conversation.status);
+  const ticketRef = conversation.ticket?.reference || conversation.tickets?.[0]?.reference;
 
   return (
     <section
-      className="flex-1 flex flex-col h-full min-h-0 min-w-0 bg-[#F9F8F5] relative"
+      className="flex-1 flex flex-col h-full min-h-0 min-w-0 bg-white relative"
       onDragOver={(e) => {
         if (isReadOnly) return;
         e.preventDefault();
@@ -391,57 +562,56 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
         }
       }}
     >
-      {/* En-tête conversation continu (h-[52px] aligné avec Zone C) */}
-      <header className="h-[52px] px-3 sm:px-4 bg-white border-b border-[#E5E4DF] flex items-center justify-between gap-2 shrink-0">
+      {/* En-tête de fil sobre façon Stitch */}
+      <header className="h-[54px] px-4 sm:px-5 bg-[#FBFBFA] border-b border-[#E5E5E0] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onBackMobile}
-            className="md:hidden w-8 h-8 -ml-1 rounded-lg text-slate-500 hover:text-[#0D1B3D] hover:bg-[#F3F2EE] flex items-center justify-center cursor-pointer shrink-0"
+            className="md:hidden w-8 h-8 -ml-1 rounded-md text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F3F3EF] flex items-center justify-center cursor-pointer shrink-0"
             aria-label="Retour aux conversations"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-          <div className="relative shrink-0">
-            <div className="w-8 h-8 rounded-full bg-[#0D1B3D] text-white flex items-center justify-center text-xs font-bold">
-              {(conversation.customerName || 'C').charAt(0).toUpperCase()}
-            </div>
-            {customerTyping.isTyping && (
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white animate-pulse" />
-            )}
-          </div>
-
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="text-[13.5px] font-bold text-[#0D1B3D] truncate">
+              <h2 className="font-display text-[15.5px] font-semibold text-[#0D1B3D] tracking-[-0.015em] truncate">
                 {conversation.customerName}
               </h2>
-              <span className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${statusInfo.textClass}`}>
+              {ticketRef && (
+                <span className="hidden sm:inline-block font-mono text-[11px] font-medium text-[#4B5563] bg-[#F3F3EF] border border-[#E5E5E0] px-1.5 py-0.5 rounded shrink-0">
+                  {ticketRef}
+                </span>
+              )}
+              <span
+                className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${statusInfo.textClass}`}
+              >
                 <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.dotClass}`} />
                 <span className="hidden sm:inline">{statusInfo.label}</span>
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
+            <div className="flex items-center gap-1.5 text-[11.5px] text-[#6B7280] truncate">
               {customerTyping.isTyping ? (
-                <span className="text-emerald-700 font-semibold">Le client écrit…</span>
+                <span className="text-[#047857] font-medium">Le client écrit…</span>
               ) : (
                 <>
-                  {conversation.customerPhone && (
-                    <span className="font-mono text-slate-500 inline-flex items-center gap-1">
-                      <Phone className="w-2.5 h-2.5 text-slate-400" />
+                  {conversation.customerEmail && (
+                    <span className="truncate">{conversation.customerEmail}</span>
+                  )}
+                  {!conversation.customerEmail && conversation.customerPhone && (
+                    <span className="font-mono inline-flex items-center gap-1">
+                      <Phone className="w-2.5 h-2.5 text-[#6B7280]" />
                       {conversation.customerPhone}
                     </span>
                   )}
-                  {!conversation.customerPhone && conversation.customerEmail && (
-                    <span className="truncate">{conversation.customerEmail}</span>
-                  )}
                   {assigneeName && (
-                    <span className="hidden sm:inline-flex items-center gap-1 text-slate-500">
-                      <span>·</span>
-                      <UserCheck className="w-3 h-3 text-slate-400" />
-                      <span className="truncate max-w-[130px]">{assigneeName}</span>
+                    <span className="hidden sm:inline-flex items-center gap-1 text-[#4B5563]">
+                      {(conversation.customerEmail || conversation.customerPhone) && (
+                        <span className="text-[#D1D1CA]">·</span>
+                      )}
+                      <span>{assigneeName}</span>
                     </span>
                   )}
                 </>
@@ -450,74 +620,56 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
           </div>
         </div>
 
-        {/* Barre d'actions sobre */}
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setInThreadSearchOpen((v) => !v);
-              setInThreadSearch('');
-            }}
-            title="Rechercher dans ce fil"
-            aria-label="Rechercher dans ce fil"
-            className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-              inThreadSearchOpen
-                ? 'bg-[#0D1B3D] text-white'
-                : 'text-slate-500 hover:text-[#0D1B3D] hover:bg-[#FAFAF8]'
-            }`}
-          >
-            <Search className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onMarkUnread}
-            title="Marquer comme non lue"
-            aria-label="Marquer comme non lue"
-            className="hidden sm:flex w-8 h-8 rounded-lg items-center justify-center text-slate-500 hover:text-[#0D1B3D] hover:bg-[#FAFAF8] transition-colors cursor-pointer"
-          >
-            <Mail className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenPulseForConv}
-            title="Voir dans Pulse"
-            className="hidden md:inline-flex h-8 px-2.5 rounded-lg border border-[#E5E4DF] bg-white text-xs font-medium text-[#0D1B3D] hover:bg-[#FAFAF8] items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Layers className="w-3.5 h-3.5 text-slate-500" />
-            <span>Pulse</span>
-          </button>
+        {/* Actions hiérarchisées : IA auto, Résoudre (Emerald), Copilote, Menu +, Toggle Dossier */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!isReadOnly &&
+            workspaceAutonomyMode === 'CONTROLLED_AUTOMATION' &&
+            onToggleAiPause &&
+            conversation.aiSupervision?.canSuspendAi !== false &&
+            conversation.status !== 'RESOLVED' &&
+            conversation.status !== 'CLOSED' && (
+              <button
+                type="button"
+                disabled={aiPauseBusy}
+                onClick={() => onToggleAiPause(!conversation.aiPaused)}
+                title={
+                  conversation.aiPaused
+                    ? "L'assistant est en pause sur ce fil — cliquer pour réactiver l'envoi automatique"
+                    : "L'assistant répond automatiquement sur ce fil — cliquer pour suspendre"
+                }
+                className={`h-8 px-2.5 rounded-md border text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                  conversation.aiPaused
+                    ? 'bg-[#FEFCE8] border-[#E5DFB0] text-[#713F12] hover:bg-amber-100/70'
+                    : 'bg-[#ECFDF5] border-[#D1FAE5] text-[#047857] hover:bg-emerald-100/70'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    conversation.aiPaused ? 'bg-amber-500' : 'bg-[#047857]'
+                  }`}
+                />
+                <span className="hidden lg:inline">
+                  {conversation.aiPaused ? 'IA en pause' : 'IA active'}
+                </span>
+              </button>
+            )}
 
           {!isReadOnly && (
             <>
               {conversation.status !== 'RESOLVED' && conversation.status !== 'CLOSED' ? (
-                <>
-                  {conversation.status !== 'WAITING_CUSTOMER' && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateStatus('WAITING_CUSTOMER')}
-                      title="Passer en attente client"
-                      className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-[#E5E4DF] bg-white text-xs font-medium text-slate-700 hover:bg-[#FAFAF8] items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      <Clock className="w-3.5 h-3.5 text-amber-600" />
-                      <span>En attente</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onUpdateStatus('RESOLVED')}
-                    className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Résoudre</span>
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => onUpdateStatus('RESOLVED')}
+                  className="h-8 px-3 rounded-md bg-[#047857] hover:bg-[#065F46] text-white text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Résoudre</span>
+                </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => onUpdateStatus('ACTIVE')}
-                  className="h-8 px-2.5 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#FAFAF8] text-[#0D1B3D] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="h-8 px-3 rounded-md border border-[#D1D1CA] bg-white hover:bg-[#F3F3EF] text-[#0D1B3D] text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Réouvrir</span>
@@ -526,36 +678,317 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
             </>
           )}
 
+          {onOpenCopilotPanel && (
+            <button
+              type="button"
+              onClick={onOpenCopilotPanel}
+              aria-label="Ouvrir le Copilote IA"
+              className={`h-8 px-2.5 rounded-md border text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                showContextDrawer && copilotActive
+                  ? 'bg-[#0D1B3D] text-white border-[#0D1B3D]'
+                  : 'bg-white text-[#0D1B3D] border-[#D1D1CA] hover:bg-[#F3F3EF]'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Copilote</span>
+              {hasCopilotSignal && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#047857] shrink-0" />
+              )}
+            </button>
+          )}
+
+          {/* Menu actions secondaires (Recherche intra-fil, En attente, Non lue, Pulse) */}
+          <div className="relative" ref={moreMenuRef}>
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              aria-label="Autres actions"
+              aria-expanded={moreMenuOpen}
+              className={`w-8 h-8 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
+                moreMenuOpen || inThreadSearchOpen
+                  ? 'bg-[#EDF0F7] border-[#D1D1CA] text-[#0D1B3D]'
+                  : 'bg-white border-[#E5E5E0] text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F3F3EF]'
+              }`}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {moreMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-52 rounded-lg bg-white border border-[#E5E5E0] shadow-lg py-1 z-40 text-[12px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInThreadSearchOpen((v) => !v);
+                    setInThreadSearch('');
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-left text-[#0D1B3D] hover:bg-[#F3F3EF] flex items-center gap-2 cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5 text-[#6B7280]" />
+                  <span>Rechercher dans le fil</span>
+                </button>
+
+                {!isReadOnly &&
+                  conversation.status !== 'WAITING_CUSTOMER' &&
+                  conversation.status !== 'RESOLVED' &&
+                  conversation.status !== 'CLOSED' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateStatus('WAITING_CUSTOMER');
+                        setMoreMenuOpen(false);
+                      }}
+                      className="w-full px-3 py-2 text-left text-[#0D1B3D] hover:bg-[#F3F3EF] flex items-center gap-2 cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Passer en attente client</span>
+                    </button>
+                  )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onMarkUnread();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-left text-[#0D1B3D] hover:bg-[#F3F3EF] flex items-center gap-2 cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5 text-[#6B7280]" />
+                  <span>Marquer comme non lue</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenPulseForConv();
+                    setMoreMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2 text-left text-[#0D1B3D] hover:bg-[#F3F3EF] flex items-center gap-2 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[#6B7280]" />
+                  <span>Voir dans la vue Pulse</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={onToggleContextDrawer}
+            title={
+              showContextDrawer && !copilotActive
+                ? 'Masquer le panneau contextuel'
+                : 'Afficher le panneau contextuel'
+            }
             aria-label="Afficher ou masquer le dossier client"
-            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-              showContextDrawer
-                ? 'bg-[#0D1B3D] text-white border-[#0D1B3D]'
-                : 'bg-white text-[#0D1B3D] border-[#E5E4DF] hover:bg-[#FAFAF8]'
+            className={`w-8 h-8 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
+              showContextDrawer && !copilotActive
+                ? 'bg-[#EDF0F7] border-[#0D1B3D]/25 text-[#0D1B3D]'
+                : 'bg-white border-[#E5E5E0] text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F3F3EF]'
             }`}
           >
-            <Info className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Dossier</span>
+            <PanelRight className="w-4 h-4" />
           </button>
         </div>
       </header>
 
+      {/* Bandeau opérationnel de supervision IA & coordination humaine (sobre, dense, sans bruit) */}
+      {(() => {
+        const sup = conversation.aiSupervision;
+        if (!sup) return null;
+        const shouldRenderBar =
+          sup.state === 'AI_ACTIVE' ||
+          sup.state === 'HANDOFF_PROPOSED' ||
+          sup.state === 'WAITING_ASSIGNMENT' ||
+          sup.state === 'AI_PAUSED' ||
+          Boolean(sup.structuredSummary);
+        if (!shouldRenderBar) return null;
+
+        const brief = sup.structuredSummary || null;
+        const barTone =
+          sup.state === 'HANDOFF_PROPOSED' || sup.state === 'WAITING_ASSIGNMENT'
+            ? 'bg-[#FFFBEB] border-[#F3E2B8] text-[#78350F]'
+            : sup.state === 'AI_ACTIVE'
+            ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#0D1B3D]'
+            : 'bg-[#FBFBFA] border-[#E5E5E0] text-[#374151]';
+
+        return (
+          <div className={`border-b shrink-0 ${barTone}`}>
+            <div className="px-4 sm:px-5 py-2 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                {sup.state === 'AI_ACTIVE' ? (
+                  <Bot className="w-3.5 h-3.5 text-[#047857] shrink-0" />
+                ) : sup.state === 'HANDOFF_PROPOSED' || sup.state === 'WAITING_ASSIGNMENT' ? (
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                ) : (
+                  <UserCheck className="w-3.5 h-3.5 text-[#0D1B3D] shrink-0" />
+                )}
+
+                <div className="min-w-0 text-[12px] leading-snug">
+                  {sup.isProposedToMe ? (
+                    <span>
+                      <strong className="font-semibold">Vous êtes pressenti pour reprendre cette conversation</strong>
+                      {sup.handoffReasonLabel ? ` — ${sup.handoffReasonLabel}` : ''}
+                    </span>
+                  ) : sup.state === 'HANDOFF_PROPOSED' ? (
+                    <span>
+                      <strong className="font-semibold">
+                        Pressenti : {sup.proposedAgent?.name || 'Conseiller'}
+                      </strong>
+                      {' · En attente d’acceptation'}
+                      {sup.handoffReasonLabel ? ` — ${sup.handoffReasonLabel}` : ''}
+                    </span>
+                  ) : sup.state === 'WAITING_ASSIGNMENT' ? (
+                    <span>
+                      <strong className="font-semibold">En attente d’affectation</strong>
+                      {' · Aucun conseiller libre actuellement'}
+                      {sup.handoffReasonLabel ? ` — ${sup.handoffReasonLabel}` : ''}
+                    </span>
+                  ) : sup.state === 'AI_ACTIVE' ? (
+                    <span>
+                      <strong className="font-semibold">Conversation traitée par l’IA</strong>
+                      {isReadOnly && !sup.canTakeOver
+                        ? ' · Consultation en lecture seule (l’IA continue de répondre)'
+                        : ' · Prise en charge autonome en cours'}
+                    </span>
+                  ) : sup.state === 'HUMAN_ASSIGNED' && sup.humanTakeover?.byUserName ? (
+                    <span>
+                      <strong className="font-semibold">Prise en charge humaine</strong>
+                      {` · ${sup.humanTakeover.byUserName}`}
+                    </span>
+                  ) : (
+                    <span>
+                      <strong className="font-semibold">Traitement IA suspendu</strong>
+                      {sup.handoffReasonLabel ? ` — ${sup.handoffReasonLabel}` : ''}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                {brief && (
+                  <button
+                    type="button"
+                    onClick={() => setShowStructuredBrief((v) => !v)}
+                    className="h-7 px-2.5 rounded-md bg-white border border-[#D1D1CA] hover:border-[#0D1B3D]/35 text-[11.5px] font-medium text-[#0D1B3D] transition-colors cursor-pointer"
+                  >
+                    {showStructuredBrief ? 'Masquer le résumé' : 'Résumé de transfert'}
+                  </button>
+                )}
+
+                {sup.canAcceptOrDeclineProposal && onAcceptHandoffProposal && onDeclineHandoffProposal && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={supervisionBusy}
+                      onClick={onAcceptHandoffProposal}
+                      className="h-7 px-2.5 rounded-md bg-[#0D1B3D] hover:bg-[#162854] text-white text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Accepter la reprise
+                    </button>
+                    <button
+                      type="button"
+                      disabled={supervisionBusy}
+                      onClick={onDeclineHandoffProposal}
+                      className="h-7 px-2.5 rounded-md bg-white border border-[#D1D1CA] hover:border-[#0D1B3D]/35 text-[11.5px] font-medium text-[#4B5563] hover:text-[#0D1B3D] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Décliner
+                    </button>
+                  </>
+                )}
+
+                {!sup.canAcceptOrDeclineProposal && sup.canTakeOver && onTakeOverConversation && (
+                  <button
+                    type="button"
+                    disabled={supervisionBusy}
+                    onClick={onTakeOverConversation}
+                    className="h-7 px-2.5 rounded-md bg-[#0D1B3D] hover:bg-[#162854] text-white text-[11.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Prendre la main
+                  </button>
+                )}
+
+                {sup.state === 'WAITING_ASSIGNMENT' && canConfigure && onProposeConversationHandoff && (
+                  <button
+                    type="button"
+                    disabled={supervisionBusy}
+                    onClick={onProposeConversationHandoff}
+                    className="h-7 px-2.5 rounded-md bg-white border border-[#D1D1CA] hover:border-[#0D1B3D]/35 text-[11.5px] font-medium text-[#0D1B3D] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    Rechercher un conseiller
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showStructuredBrief && brief && (
+              <div className="px-4 sm:px-5 pb-3 pt-2 border-t border-black/5 bg-white/85 text-[11.5px] text-[#374151] grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2">
+                <div>
+                  <span className="font-semibold text-[#0D1B3D]">Motif initial : </span>
+                  <span>{brief.initialReason}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-[#0D1B3D]">Problème exprimé (client) : </span>
+                  <span>{brief.customerProblem}</span>
+                </div>
+                {brief.confirmedFacts.length > 0 && (
+                  <div>
+                    <span className="font-semibold text-[#047857]">Faits confirmés (Entreprise / Connaissances) : </span>
+                    <span>{brief.confirmedFacts.join(' · ')}</span>
+                  </div>
+                )}
+                {brief.customerStatements.length > 0 && (
+                  <div>
+                    <span className="font-semibold text-[#0D1B3D]">Éléments fournis par le client : </span>
+                    <span>{brief.customerStatements.join(' · ')}</span>
+                  </div>
+                )}
+                {brief.attachmentFindings.length > 0 && (
+                  <div>
+                    <span className="font-semibold text-[#0D1B3D]">Pièces jointes : </span>
+                    <span>
+                      {brief.attachmentFindings
+                        .map((a) => `${a.fileName} (${a.documentType}) — ${a.summary}`)
+                        .join(' ; ')}
+                    </span>
+                  </div>
+                )}
+                {brief.missingInfo.length > 0 && (
+                  <div>
+                    <span className="font-semibold text-[#9A3412]">Informations manquantes : </span>
+                    <span>{brief.missingInfo.join(' · ')}</span>
+                  </div>
+                )}
+                {brief.aiHypotheses.length > 0 && (
+                  <div>
+                    <span className="font-semibold text-slate-600">Hypothèses IA (non vérifiées) : </span>
+                    <span>{brief.aiHypotheses.join(' · ')}</span>
+                  </div>
+                )}
+                <div className="md:col-span-2 pt-1 border-t border-[#E5E5E0]">
+                  <span className="font-semibold text-[#0D1B3D]">Action recommandée : </span>
+                  <span>{brief.recommendedAction}</span>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Recherche intra-fil */}
       {inThreadSearchOpen && (
-        <div className="px-4 py-2 bg-white border-b border-[#E5E4DF] flex items-center gap-2 shrink-0">
-          <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        <div className="px-5 py-2 bg-[#FAFAF8] border-b border-[#E5E5E0] flex items-center gap-2 shrink-0">
+          <Search className="w-3.5 h-3.5 text-[#6B7280] shrink-0" />
           <input
             type="text"
             autoFocus
             value={inThreadSearch}
             onChange={(e) => setInThreadSearch(e.target.value)}
             placeholder="Filtrer les messages dans cette conversation…"
-            className="flex-1 text-xs text-[#0D1B3D] placeholder:text-slate-400 bg-transparent focus:outline-none"
+            className="flex-1 text-[12.5px] text-[#0D1B3D] placeholder:text-[#6B7280] bg-transparent focus:outline-none"
           />
           {inThreadSearch && (
-            <span className="text-[11px] text-slate-400 tabular-nums">
+            <span className="text-[11px] text-[#6B7280] tabular-nums">
               {visibleMessages.length} résultat(s)
             </span>
           )}
@@ -565,7 +998,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
               setInThreadSearch('');
               setInThreadSearchOpen(false);
             }}
-            className="p-1 text-slate-400 hover:text-[#0D1B3D] cursor-pointer"
+            className="p-1 text-[#6B7280] hover:text-[#0D1B3D] cursor-pointer"
             aria-label="Fermer la recherche"
           >
             <X className="w-3.5 h-3.5" />
@@ -576,9 +1009,9 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
       {/* Feedback discret */}
       {sendFeedback && (
         <div
-          className={`px-4 py-1.5 text-xs font-medium flex items-center justify-between border-b shrink-0 ${
+          className={`px-5 py-1.5 text-[12px] font-medium flex items-center justify-between border-b shrink-0 ${
             sendFeedback.type === 'success'
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              ? 'bg-[#ECFDF5] text-[#047857] border-[#D1FAE5]'
               : 'bg-rose-50 text-rose-800 border-rose-200'
           }`}
         >
@@ -591,11 +1024,11 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
         </div>
       )}
 
-      {/* Historique des messages pleine hauteur */}
+      {/* Historique des messages spacieux */}
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-8 py-4 space-y-1.5"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-7 lg:px-9 py-5 space-y-2 bg-white"
       >
         {conversation.hasMoreMessages && (
           <div className="flex justify-center pb-3">
@@ -603,7 +1036,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
               type="button"
               disabled={loadingOlderMessages}
               onClick={onLoadOlderMessages}
-              className="px-3 py-1 rounded-full bg-white border border-[#E5E4DF] hover:bg-[#F3F2EE] text-xs font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-3 py-1 rounded-md bg-[#FAFAF8] border border-[#E5E5E0] hover:bg-[#F3F3EF] text-[12px] font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {loadingOlderMessages ? (
                 <RefreshCw className="w-3 h-3 animate-spin" />
@@ -616,12 +1049,12 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
         )}
 
         {loadingDetails && visibleMessages.length === 0 ? (
-          <div className="py-16 flex items-center justify-center gap-2 text-xs text-slate-400">
+          <div className="py-16 flex items-center justify-center gap-2 text-[12.5px] text-[#6B7280]">
             <RefreshCw className="w-4 h-4 animate-spin text-[#0D1B3D]" />
             <span>Chargement du fil…</span>
           </div>
         ) : visibleMessages.length === 0 ? (
-          <div className="py-16 text-center text-xs text-slate-400">
+          <div className="py-16 text-center text-[12.5px] text-[#6B7280]">
             {inThreadSearch
               ? 'Aucun message ne correspond à ce terme.'
               : 'Aucun message dans cette conversation.'}
@@ -653,22 +1086,46 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
             return (
               <React.Fragment key={msg.id}>
                 {showDayDivider && (
-                  <div className="flex items-center justify-center my-4">
-                    <span className="px-3 py-0.5 rounded-full bg-white border border-[#E5E4DF] text-[11px] font-medium text-slate-500 capitalize">
+                  <div className="flex items-center gap-3 my-5">
+                    <div className="flex-1 h-px bg-[#E5E5E0]" />
+                    <span className="text-[11px] font-medium text-[#6B7280] capitalize">
                       {dayLabel}
                     </span>
+                    <div className="flex-1 h-px bg-[#E5E5E0]" />
                   </div>
                 )}
 
                 {msg.isInternalNote ? (
-                  <div className="flex justify-center my-2.5">
-                    <div className="w-full max-w-2xl px-3.5 py-2.5 rounded-xl bg-[#FDF8EC] border border-[#F2E2B8] border-l-[3px] border-l-amber-600 text-amber-950 space-y-1">
-                      <div className="flex items-center justify-between text-[11px] font-semibold text-amber-900">
+                  <div className="flex justify-center my-3">
+                    <div
+                      className={`w-full max-w-2xl px-4 py-3 rounded-lg border space-y-1.5 ${
+                        isAi
+                          ? 'bg-[#F5F6FA] border-[#D7DCE8] border-l-[3px] border-l-[#0D1B3D] text-[#0D1B3D]'
+                          : 'bg-[#FEFCE8] border-[#E5DFB0] text-[#713F12]'
+                      }`}
+                    >
+                      <div
+                        className={`flex items-center justify-between text-[11.5px] font-semibold ${
+                          isAi ? 'text-[#0D1B3D]' : 'text-[#713F12]'
+                        }`}
+                      >
                         <span className="flex items-center gap-1.5">
-                          <Lock className="w-3 h-3 text-amber-700" />
-                          <span>Note interne · {msg.senderName || 'Équipe SAV'}</span>
+                          {isAi ? (
+                            <Sparkles className="w-3.5 h-3.5 text-[#0D1B3D]" />
+                          ) : (
+                            <Lock className="w-3 h-3 text-[#713F12]" />
+                          )}
+                          <span>
+                            {isAi
+                              ? 'Résumé de transfert IA · Interne (invisible pour le client)'
+                              : `Note interne · ${msg.senderName || 'Équipe SAV'}`}
+                          </span>
                         </span>
-                        <span className="text-[11px] text-amber-700/80 tabular-nums font-normal">
+                        <span
+                          className={`text-[11px] tabular-nums font-normal ${
+                            isAi ? 'text-[#6B7280]' : 'text-[#713F12]/75'
+                          }`}
+                        >
                           {new Date(msg.createdAt).toLocaleTimeString('fr-FR', {
                             hour: '2-digit',
                             minute: '2-digit',
@@ -676,7 +1133,9 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                         </span>
                       </div>
                       {msg.content && (
-                        <p className="text-xs leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                        <p className="text-[13px] leading-relaxed whitespace-pre-wrap">
+                          {msg.content}
+                        </p>
                       )}
                       {attachments.length > 0 && (
                         <div className="pt-1 flex flex-wrap gap-2">
@@ -686,7 +1145,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                               href={att.url || '#'}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-amber-200 text-xs font-medium text-amber-950 hover:bg-amber-50"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-[#E5DFB0] text-xs font-medium text-[#713F12] hover:bg-[#FAFAF8]"
                             >
                               <Paperclip className="w-3 h-3" />
                               <span className="truncate max-w-[180px]">{att.name}</span>
@@ -699,18 +1158,23 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                 ) : (
                   <div
                     className={`group flex flex-col ${isCustomer ? 'items-start' : 'items-end'} ${
-                      isGroupedWithPrev ? 'mt-0.5' : 'mt-3'
+                      isGroupedWithPrev ? 'mt-0.5' : 'mt-3.5'
                     }`}
                   >
                     {!isGroupedWithPrev && (
-                      <div className="flex items-center gap-1.5 mb-1 px-1 text-[11px] text-slate-400">
+                      <div className="flex items-center gap-1.5 mb-1 px-0.5 text-[11px] text-[#6B7280]">
                         {isCustomer ? (
-                          <User className="w-3 h-3 text-slate-400" />
+                          <User className="w-3 h-3 text-[#6B7280]" />
                         ) : isAi ? (
-                          <Bot className="w-3 h-3 text-slate-500" />
+                          <Bot className="w-3 h-3 text-[#0D1B3D]" />
                         ) : null}
-                        <span className="font-medium text-slate-600">
-                          {msg.senderName || (isCustomer ? conversation.customerName : isAi ? 'Assistant IA' : 'Conseiller')}
+                        <span className="font-medium text-[#0D1B3D]">
+                          {msg.senderName ||
+                            (isCustomer
+                              ? conversation.customerName
+                              : isAi
+                              ? 'Assistant Zalisk'
+                              : 'Conseiller')}
                         </span>
                         <span>·</span>
                         <span className="tabular-nums">
@@ -723,24 +1187,24 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                     )}
 
                     <div
-                      className={`flex items-end gap-1.5 max-w-[85%] sm:max-w-[74%] xl:max-w-[66%] ${
+                      className={`flex items-end gap-1.5 max-w-[85%] sm:max-w-[76%] xl:max-w-[68%] ${
                         isCustomer ? 'flex-row' : 'flex-row-reverse'
                       }`}
                     >
                       <div
-                        className={`px-3.5 py-2 rounded-2xl text-[13.5px] leading-relaxed ${
+                        className={`px-4 py-2.5 rounded-lg text-[13.5px] leading-relaxed ${
                           isCustomer
-                            ? 'bg-white text-[#0D1B3D] border border-[#E5E4DF] rounded-bl-sm'
+                            ? 'bg-[#FAFAF8] text-[#0D1B3D] border border-[#E5E5E0]'
                             : isAi
-                            ? 'bg-[#F0EFEA] text-[#0D1B3D] border border-[#E5E4DF] rounded-br-sm'
-                            : 'bg-[#0D1B3D] text-white rounded-br-sm'
+                            ? 'bg-[#EDF0F7] text-[#0D1B3D] border border-[#D8DFEE]'
+                            : 'bg-[#0D1B3D] text-[#FAFAF8]'
                         }`}
                       >
                         {msg.replyTo && (
                           <div
-                            className={`mb-2 px-2.5 py-1.5 rounded-lg border-l-2 text-[11px] ${
+                            className={`mb-2 px-2.5 py-1.5 rounded border-l-2 text-[11.5px] ${
                               isCustomer || isAi
-                                ? 'bg-[#FAFAF8] border-[#0D1B3D] text-slate-700'
+                                ? 'bg-white border-[#0D1B3D] text-[#4B5563]'
                                 : 'bg-white/10 border-white/60 text-white/90'
                             }`}
                           >
@@ -754,7 +1218,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                         )}
 
                         {attachments.length > 0 && (
-                          <div className={`${msg.content ? 'mt-2' : ''} space-y-2`}>
+                          <div className={`${msg.content ? 'mt-2.5' : ''} space-y-2`}>
                             {attachments.some((a) => a.isImage) && (
                               <div className="grid grid-cols-2 gap-1.5">
                                 {attachments
@@ -764,9 +1228,10 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                                       key={att.id || att.fileName}
                                       type="button"
                                       onClick={() =>
-                                        att.url && setLightboxImage({ url: att.url, name: att.name })
+                                        att.url &&
+                                        setLightboxImage({ url: att.url, name: att.name })
                                       }
-                                      className="block rounded-lg overflow-hidden border border-black/10 bg-black/5 max-w-[200px] cursor-pointer hover:opacity-95"
+                                      className="block rounded-md overflow-hidden border border-black/10 bg-black/5 max-w-[200px] cursor-pointer hover:opacity-95"
                                     >
                                       {att.url ? (
                                         <img
@@ -793,15 +1258,15 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   download={att.name}
-                                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                                  className={`flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors ${
                                     isCustomer || isAi
-                                      ? 'bg-[#FAFAF8] border-[#E5E4DF] text-[#0D1B3D] hover:bg-[#F3F2EE]'
+                                      ? 'bg-white border-[#E5E5E0] text-[#0D1B3D] hover:bg-[#F3F3EF]'
                                       : 'bg-white/10 border-white/20 text-white hover:bg-white/20'
                                   }`}
                                 >
                                   <FileText className="w-3.5 h-3.5 shrink-0" />
                                   <span className="truncate flex-1">{att.name}</span>
-                                  <span className="text-[10px] opacity-75 shrink-0 tabular-nums">
+                                  <span className="text-[10.5px] opacity-75 shrink-0 tabular-nums">
                                     {getFileSizeLabel(att.size || 0)}
                                   </span>
                                   <ExternalLink className="w-3 h-3 opacity-75 shrink-0" />
@@ -811,7 +1276,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                         )}
 
                         {!isCustomer && !isAi && (
-                          <div className="flex items-center justify-end gap-1 mt-1 text-[10px] opacity-70 tabular-nums">
+                          <div className="flex items-center justify-end gap-1 mt-1 text-[10.5px] opacity-70 tabular-nums">
                             {isGroupedWithPrev && (
                               <span>
                                 {new Date(msg.createdAt).toLocaleTimeString('fr-FR', {
@@ -838,13 +1303,14 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                                 senderName:
                                   msg.senderName ||
                                   (isCustomer ? conversation.customerName : 'Conseiller'),
-                                preview: msg.content || (attachments.length ? 'Pièce jointe' : ''),
+                                preview:
+                                  msg.content || (attachments.length ? 'Pièce jointe' : ''),
                               });
                               textareaRef.current?.focus();
                             }}
                             title="Répondre à ce message"
                             aria-label="Répondre à ce message"
-                            className="p-1 rounded-md bg-white border border-[#E5E4DF] text-slate-500 hover:text-[#0D1B3D] cursor-pointer"
+                            className="p-1 rounded bg-white border border-[#E5E5E0] text-[#6B7280] hover:text-[#0D1B3D] cursor-pointer"
                           >
                             <CornerUpLeft className="w-3 h-3" />
                           </button>
@@ -853,12 +1319,12 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                           <button
                             type="button"
                             onClick={() => handleCopyText(msg.id, msg.content)}
-                            title={copiedMsgId === msg.id ? 'Copié !' : 'Copier'}
+                            title={copiedMsgId === msg.id ? 'Copié' : 'Copier'}
                             aria-label="Copier le texte"
-                            className="p-1 rounded-md bg-white border border-[#E5E4DF] text-slate-500 hover:text-[#0D1B3D] cursor-pointer"
+                            className="p-1 rounded bg-white border border-[#E5E5E0] text-[#6B7280] hover:text-[#0D1B3D] cursor-pointer"
                           >
                             {copiedMsgId === msg.id ? (
-                              <Check className="w-3 h-3 text-emerald-600" />
+                              <Check className="w-3 h-3 text-[#047857]" />
                             ) : (
                               <Copy className="w-3 h-3" />
                             )}
@@ -876,13 +1342,13 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
         {/* Indicateur client écrit */}
         {customerTyping.isTyping && (
           <div className="flex items-start pt-2">
-            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl rounded-bl-sm bg-white border border-[#E5E4DF] text-xs text-slate-600">
+            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#FAFAF8] border border-[#E5E5E0] text-xs text-[#4B5563]">
               <span className="inline-flex items-center gap-1" aria-hidden="true">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.25s]" />
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce [animation-delay:-0.12s]" />
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-bounce" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#047857] animate-bounce [animation-delay:-0.25s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#047857] animate-bounce [animation-delay:-0.12s]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[#047857] animate-bounce" />
               </span>
-              <span className="font-medium text-emerald-800">Le client écrit…</span>
+              <span className="font-medium text-[#047857]">Le client écrit…</span>
             </div>
           </div>
         )}
@@ -895,7 +1361,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
         <button
           type="button"
           onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
-          className="absolute bottom-28 right-5 z-20 w-9 h-9 rounded-full bg-white border border-[#E5E4DF] shadow-sm flex items-center justify-center text-[#0D1B3D] hover:bg-[#FAFAF8] cursor-pointer"
+          className="absolute bottom-36 right-6 z-20 w-8 h-8 rounded-md bg-white border border-[#D1D1CA] shadow-sm flex items-center justify-center text-[#0D1B3D] hover:bg-[#FAFAF8] cursor-pointer"
           title="Derniers messages"
           aria-label="Descendre en bas du fil"
         >
@@ -903,9 +1369,9 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
         </button>
       )}
 
-      {/* Zone de dépôt */}
+      {/* Zone de dépôt fichiers */}
       {isDragging && !isReadOnly && (
-        <div className="absolute inset-3 z-30 rounded-xl bg-white/95 border-2 border-dashed border-[#0D1B3D] flex items-center justify-center pointer-events-none">
+        <div className="absolute inset-4 z-30 rounded-lg bg-white/95 border-2 border-dashed border-[#0D1B3D] flex items-center justify-center pointer-events-none">
           <div className="text-center space-y-1">
             <Paperclip className="w-5 h-5 text-[#0D1B3D] mx-auto" />
             <p className="text-xs font-semibold text-[#0D1B3D]">
@@ -915,186 +1381,141 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
         </div>
       )}
 
-      {/* Compositeur ancré pleine largeur */}
+      {/* Compositeur professionnel unifié (façon Stitch / Intercom) */}
       <footer
-        className="bg-white border-t border-[#E5E4DF] px-3 sm:px-4 py-2.5 shrink-0"
-        style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom, 0px))' }}
+        className="bg-white border-t border-[#E5E5E0] px-4 sm:px-6 lg:px-8 py-3 shrink-0"
+        style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))' }}
       >
         {isReadOnly ? (
-          <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+          <div className="px-3.5 py-2.5 rounded-md bg-[#FEFCE8] border border-[#E5DFB0] text-xs text-[#713F12] flex items-center gap-2">
+            <ShieldAlert className="w-4 h-4 text-[#713F12] shrink-0" />
             <span>
               Partage en <strong>lecture seule</strong> : vous ne pouvez pas répondre sur ce dossier.
             </span>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setIsInternalNote(false)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    !isInternalNote
-                      ? 'bg-[#0D1B3D] text-white'
-                      : 'text-slate-600 hover:bg-[#FAFAF8]'
-                  }`}
-                >
-                  Réponse client
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsInternalNote(true);
-                    onTypingChange(false);
-                  }}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                    isInternalNote
-                      ? 'bg-amber-100 text-amber-950 font-semibold border border-amber-300'
-                      : 'text-slate-600 hover:bg-[#FAFAF8]'
-                  }`}
-                >
-                  <Lock className="w-3 h-3" />
-                  <span>Note interne</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={onOpenCannedModal}
-                className="px-2.5 py-1 rounded-md text-xs font-medium text-[#0D1B3D] bg-[#FAFAF8] hover:bg-[#F3F2EE] border border-[#E5E4DF] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Zap className="w-3.5 h-3.5 text-amber-600" />
-                <span>Réponses types</span>
-              </button>
-            </div>
-
+          <form onSubmit={handleSubmit}>
             {composerError && (
-              <div className="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between">
+              <div className="mb-2 px-3 py-1.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between">
                 <span>{composerError}</span>
-                <button type="button" onClick={() => setComposerError(null)} className="cursor-pointer">
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {replyTo && (
-              <div className="px-3 py-1.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] flex items-center justify-between gap-2 text-xs">
-                <div className="border-l-2 border-l-[#0D1B3D] pl-2 min-w-0">
-                  <p className="font-semibold text-[#0D1B3D] truncate">
-                    Répondre à {replyTo.senderName}
-                  </p>
-                  <p className="text-[11px] text-slate-500 truncate">{replyTo.preview}</p>
-                </div>
                 <button
                   type="button"
-                  onClick={() => setReplyTo(null)}
-                  className="p-1 text-slate-400 hover:text-[#0D1B3D] cursor-pointer shrink-0"
-                  aria-label="Annuler la citation"
+                  onClick={() => setComposerError(null)}
+                  className="cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-              </div>
-            )}
-
-            {pendingAttachments.length > 0 && (
-              <div className="flex flex-wrap gap-2">
-                {pendingAttachments.map((att) => (
-                  <div
-                    key={att.id}
-                    className="flex items-center gap-2 px-2 py-1 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-xs"
-                  >
-                    {att.isImage && att.previewUrl ? (
-                      <img
-                        src={att.previewUrl}
-                        alt={att.name}
-                        className="w-6 h-6 rounded object-cover"
-                      />
-                    ) : (
-                      <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    )}
-                    <span className="truncate max-w-[130px] font-medium text-[#0D1B3D] text-[11px]">
-                      {att.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingAttachments((prev) => prev.filter((p) => p.id !== att.id))
-                      }
-                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                      aria-label={`Retirer ${att.name}`}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
               </div>
             )}
 
             <div
-              className={`relative flex items-end gap-1.5 rounded-xl border px-2 py-1.5 transition-colors ${
+              className={`rounded-lg border transition-colors ${
                 isInternalNote
-                  ? 'bg-[#FFFCF5] border-amber-300 focus-within:border-amber-600'
-                  : 'bg-[#FAFAF8] border-[#E5E4DF] focus-within:border-[#0D1B3D] focus-within:bg-white'
+                  ? 'bg-[#FEFCE8] border-[#E5DFB0] focus-within:border-[#713F12]/60'
+                  : 'bg-white border-[#D1D1CA] focus-within:border-[#0D1B3D]'
               }`}
             >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.doc,.docx,.xls,.xlsx,.txt"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    handleAddFiles(e.target.files);
-                    e.target.value = '';
-                  }
-                }}
-              />
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title="Joindre un fichier"
-                aria-label="Joindre un fichier"
-                className="w-8 h-8 rounded-lg text-slate-500 hover:text-[#0D1B3D] hover:bg-black/5 flex items-center justify-center shrink-0 cursor-pointer"
+              {/* Onglets soulignés Message au client / Note interne */}
+              <div
+                className={`px-3 pt-1.5 flex items-center justify-between gap-2 border-b ${
+                  isInternalNote ? 'border-[#E5DFB0]' : 'border-[#E5E5E0]'
+                }`}
               >
-                <Paperclip className="w-4 h-4" />
-              </button>
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setIsInternalNote(false)}
+                    className={`pb-2 text-[12px] font-medium border-b-2 -mb-px transition-colors cursor-pointer ${
+                      !isInternalNote
+                        ? 'border-[#0D1B3D] text-[#0D1B3D] font-semibold'
+                        : 'border-transparent text-[#6B7280] hover:text-[#0D1B3D]'
+                    }`}
+                  >
+                    Message au client
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsInternalNote(true);
+                      onTypingChange(false);
+                    }}
+                    className={`pb-2 text-[12px] font-medium border-b-2 -mb-px inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      isInternalNote
+                        ? 'border-[#713F12] text-[#713F12] font-semibold'
+                        : 'border-transparent text-[#6B7280] hover:text-[#0D1B3D]'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>Note interne</span>
+                  </button>
+                </div>
 
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setEmojiOpen((v) => !v)}
-                  title="Insérer un emoji"
-                  aria-label="Insérer un emoji"
-                  className="w-8 h-8 rounded-lg text-slate-500 hover:text-[#0D1B3D] hover:bg-black/5 flex items-center justify-center shrink-0 cursor-pointer"
-                >
-                  <Smile className="w-4 h-4" />
-                </button>
-                {emojiOpen && (
-                  <div className="absolute bottom-10 left-0 z-30 p-2 rounded-xl bg-white border border-[#E5E4DF] shadow-lg grid grid-cols-6 gap-1 w-48">
-                    {QUICK_EMOJIS.map((em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() => {
-                          handleComposerChange(`${composerText}${em}`);
-                          setEmojiOpen(false);
-                          textareaRef.current?.focus();
-                        }}
-                        className="h-7 rounded hover:bg-[#F3F2EE] text-base flex items-center justify-center cursor-pointer"
-                      >
-                        {em}
-                      </button>
-                    ))}
-                  </div>
+                {composerText.trim() && (
+                  <span className="text-[11px] text-[#6B7280] pb-1.5 hidden sm:inline">
+                    Brouillon enregistré
+                  </span>
                 )}
               </div>
 
+              {/* Citation de réponse */}
+              {replyTo && (
+                <div className="mx-3 mt-2 px-2.5 py-1.5 rounded bg-[#FAFAF8] border border-[#E5E5E0] flex items-center justify-between gap-2 text-xs">
+                  <div className="border-l-2 border-l-[#0D1B3D] pl-2 min-w-0">
+                    <p className="font-semibold text-[#0D1B3D] truncate">
+                      Répondre à {replyTo.senderName}
+                    </p>
+                    <p className="text-[11px] text-[#6B7280] truncate">{replyTo.preview}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplyTo(null)}
+                    className="p-1 text-[#6B7280] hover:text-[#0D1B3D] cursor-pointer shrink-0"
+                    aria-label="Annuler la citation"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Aperçu pièces jointes en attente */}
+              {pendingAttachments.length > 0 && (
+                <div className="px-3 pt-2 flex flex-wrap gap-1.5">
+                  {pendingAttachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#FAFAF8] border border-[#E5E5E0] text-xs"
+                    >
+                      {att.isImage && att.previewUrl ? (
+                        <img
+                          src={att.previewUrl}
+                          alt={att.name}
+                          className="w-5 h-5 rounded object-cover"
+                        />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5 text-[#6B7280] shrink-0" />
+                      )}
+                      <span className="truncate max-w-[140px] font-medium text-[#0D1B3D] text-[11px]">
+                        {att.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingAttachments((prev) => prev.filter((p) => p.id !== att.id))
+                        }
+                        className="text-[#6B7280] hover:text-rose-600 cursor-pointer"
+                        aria-label={`Retirer ${att.name}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Zone de saisie */}
               <textarea
                 ref={textareaRef}
-                rows={1}
+                rows={2}
                 value={composerText}
                 onChange={(e) => handleComposerChange(e.target.value)}
                 onBlur={() => onTypingChange(false)}
@@ -1112,30 +1533,107 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                 }}
                 placeholder={
                   isInternalNote
-                    ? "Note interne visible uniquement par l'équipe…"
-                    : 'Écrire une réponse (Entrée pour envoyer)…'
+                    ? "Rédiger une note interne visible uniquement par l'équipe…"
+                    : `Répondre à ${conversation.customerName}…`
                 }
-                className="flex-1 bg-transparent py-1.5 px-1 text-base sm:text-[13px] text-[#0D1B3D] placeholder:text-slate-400 resize-none outline-none max-h-36 min-h-[34px] leading-relaxed"
+                className="w-full bg-transparent px-3 py-2.5 text-base sm:text-[13.5px] text-[#0D1B3D] placeholder:text-[#6B7280] resize-none outline-none max-h-36 min-h-[54px] leading-relaxed"
               />
 
-              <button
-                type="submit"
-                disabled={
-                  sendingMessage || (!composerText.trim() && pendingAttachments.length === 0)
-                }
-                className={`h-8 px-3 rounded-lg text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-opacity disabled:opacity-30 cursor-pointer ${
-                  isInternalNote ? 'bg-amber-700 hover:bg-amber-800' : 'bg-[#0D1B3D] hover:bg-[#152C61]'
+              {/* Barre d'outils inférieure + Envoi */}
+              <div
+                className={`px-2.5 py-2 flex items-center justify-between gap-2 border-t ${
+                  isInternalNote ? 'border-[#E5DFB0]' : 'border-[#E5E5E0]/75'
                 }`}
               >
-                {sendingMessage ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Send className="w-3.5 h-3.5" />
-                )}
-                <span className="hidden sm:inline">
-                  {isInternalNote ? 'Noter' : 'Envoyer'}
-                </span>
-              </button>
+                <div className="flex items-center gap-1">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.doc,.docx,.xls,.xlsx,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files?.length) {
+                        handleAddFiles(e.target.files);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Joindre un fichier"
+                    aria-label="Joindre un fichier"
+                    className="h-7 w-7 rounded-md text-[#4B5563] hover:text-[#0D1B3D] hover:bg-black/5 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" />
+                  </button>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setEmojiOpen((v) => !v)}
+                      title="Insérer un emoji"
+                      aria-label="Insérer un emoji"
+                      className="h-7 w-7 rounded-md text-[#4B5563] hover:text-[#0D1B3D] hover:bg-black/5 flex items-center justify-center cursor-pointer transition-colors"
+                    >
+                      <Smile className="w-3.5 h-3.5" />
+                    </button>
+                    {emojiOpen && (
+                      <div className="absolute bottom-9 left-0 z-30 p-2 rounded-lg bg-white border border-[#E5E5E0] shadow-lg grid grid-cols-6 gap-1 w-48">
+                        {QUICK_EMOJIS.map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => {
+                              handleComposerChange(`${composerText}${em}`);
+                              setEmojiOpen(false);
+                              textareaRef.current?.focus();
+                            }}
+                            className="h-7 rounded hover:bg-[#F3F3EF] text-base flex items-center justify-center cursor-pointer"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={onOpenCannedModal}
+                    className="h-7 px-2 rounded-md text-[11.5px] font-medium text-[#4B5563] hover:text-[#0D1B3D] hover:bg-black/5 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-amber-600" />
+                    <span className="hidden sm:inline">Réponses rapides</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <span className="hidden lg:inline text-[11px] text-[#6B7280]">
+                    Entrée pour envoyer
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={
+                      sendingMessage || (!composerText.trim() && pendingAttachments.length === 0)
+                    }
+                    className={`h-8 px-3.5 rounded-md text-white text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-35 cursor-pointer ${
+                      isInternalNote
+                        ? 'bg-[#713F12] hover:bg-[#5B310D]'
+                        : 'bg-[#0D1B3D] hover:bg-[#162A5C]'
+                    }`}
+                  >
+                    {sendingMessage ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isInternalNote ? 'Enregistrer la note' : 'Envoyer'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </form>
         )}
@@ -1153,7 +1651,7 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
             <button
               type="button"
               onClick={() => setLightboxImage(null)}
-              className="self-end p-2 rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+              className="self-end p-2 rounded-md bg-white/15 text-white hover:bg-white/25 cursor-pointer"
               aria-label="Fermer l'image"
             >
               <X className="w-5 h-5" />

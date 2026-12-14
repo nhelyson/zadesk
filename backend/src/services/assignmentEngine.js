@@ -62,6 +62,7 @@ async function selectBalancedCandidate({
   workloadModel = "CONVERSATION", // "CONVERSATION" | "TICKET"
   requireOnlinePresence = true,
   allowedRoles = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER, ROLES.AGENT],
+  excludeUserIds = [],
   db,
 }) {
   const normalizedCategory = category ? String(category).trim() : null;
@@ -69,12 +70,14 @@ async function selectBalancedCandidate({
     normalizedCategory && !GENERIC_CATEGORIES.has(normalizedCategory.toLowerCase())
       ? normalizedCategory
       : null;
+  const excludedSet = new Set((excludeUserIds || []).filter(Boolean).map(String));
 
   const profiles = await db.agentProfile.findMany({
     where: {
       workspaceId,
       availability: "AVAILABLE",
       autoAssignmentEnabled: true,
+      ...(excludedSet.size > 0 ? { userId: { notIn: Array.from(excludedSet) } } : {}),
       user: {
         memberships: {
           some: {
@@ -241,6 +244,66 @@ async function selectBalancedCandidate({
 }
 
 /**
+ * Résout les rôles autorisés pour une affectation selon un `targetRole` d'escalade éventuel.
+ * Ne rétrograde JAMAIS silencieusement une escalade MANAGER ou ADMIN vers un AGENT standard.
+ */
+export function resolveAllowedRolesForTargetRole(targetRole = null) {
+  const normalized = String(targetRole || "").trim().toUpperCase();
+  if (normalized === ROLES.ADMIN) {
+    return [ROLES.OWNER, ROLES.ADMIN];
+  }
+  if (normalized === ROLES.MANAGER) {
+    return [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER];
+  }
+  return [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER, ROLES.AGENT];
+}
+
+/**
+ * Sélectionne le meilleur candidat humain disponible via Balanced Assignment
+ * SANS modifier `assignedAgentId` (distinction stricte agent pressenti vs agent affecté).
+ */
+export async function findBestBalancedCandidate({
+  workspaceId,
+  category = null,
+  targetRole = null,
+  excludeUserIds = [],
+  requireOnlinePresence = true,
+  db = prisma,
+}) {
+  const normalizedTargetRole = targetRole ? String(targetRole).trim().toUpperCase() : null;
+  const allowedRoles = resolveAllowedRolesForTargetRole(normalizedTargetRole);
+  const { candidate, reason: selectionReason } = await selectBalancedCandidate({
+    workspaceId,
+    category,
+    workloadModel: "CONVERSATION",
+    requireOnlinePresence,
+    allowedRoles,
+    excludeUserIds,
+    db,
+  });
+
+  if (!candidate) {
+    const effectiveReason =
+      normalizedTargetRole && normalizedTargetRole !== ROLES.AGENT
+        ? `NO_ELIGIBLE_${normalizedTargetRole}_AVAILABLE`
+        : selectionReason;
+    return {
+      candidate: null,
+      targetRole: normalizedTargetRole,
+      reason: effectiveReason,
+      selectionReason,
+    };
+  }
+
+  return {
+    candidate,
+    targetRole: normalizedTargetRole,
+    reason: "CANDIDATE_FOUND",
+    selectionReason,
+  };
+}
+
+/**
  * Attribution automatique centralisée et équilibrée d'une conversation.
  * Jamais de repli forcé sur le OWNER ; si aucun collaborateur n'est éligible,
  * la conversation reste avec assignedAgentId = null dans la file non attribuée.
@@ -251,6 +314,7 @@ export async function assignConversation({
   category = null,
   reason = "AUTO_BALANCED",
   assignedById = null,
+  targetRole = null,
   tx = null,
 }) {
   return runWithWorkspaceAssignmentLock(workspaceId, tx, async (db) => {
@@ -272,16 +336,23 @@ export async function assignConversation({
       };
     }
 
+    const normalizedTargetRole = targetRole ? String(targetRole).trim().toUpperCase() : null;
+    const allowedRoles = resolveAllowedRolesForTargetRole(normalizedTargetRole);
+
     const { candidate, reason: selectionReason } = await selectBalancedCandidate({
       workspaceId,
       category: category || conv.category,
       workloadModel: "CONVERSATION",
       requireOnlinePresence: true,
-      allowedRoles: [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER, ROLES.AGENT],
+      allowedRoles,
       db,
     });
 
     if (!candidate) {
+      const effectiveReason =
+        normalizedTargetRole && normalizedTargetRole !== ROLES.AGENT
+          ? `NO_ELIGIBLE_${normalizedTargetRole}_AVAILABLE`
+          : selectionReason;
       await recordWorkspaceActivitySafe(db, {
         workspaceId,
         userId: null,
@@ -294,7 +365,9 @@ export async function assignConversation({
         retentionClass: "OPERATIONAL",
         source: reason || "AUTO_BALANCED",
         details: {
-          reason: selectionReason,
+          reason: effectiveReason,
+          selectionReason,
+          targetRole: normalizedTargetRole,
           category: category || conv.category || null,
         },
         triggerRelay: false,
@@ -302,7 +375,8 @@ export async function assignConversation({
       return {
         assigned: false,
         agentId: null,
-        reason: selectionReason,
+        targetRole: normalizedTargetRole,
+        reason: effectiveReason,
       };
     }
 
@@ -345,6 +419,7 @@ export async function assignConversation({
         assignedAgentName: candidate.userName,
         workloadCount: candidate.rawCount + 1,
         maxCapacity: candidate.maxCapacity,
+        targetRole: normalizedTargetRole,
         category: category || conv.category || null,
       },
       triggerRelay: false,

@@ -445,15 +445,15 @@ export default function ControlCenterPage() {
 
   const streamBadge = (() => {
     if (connectionState === 'connected_realtime') {
-      return { dot: 'bg-[#22C55E]', text: 'Temps réel actif', box: 'border-emerald-200 bg-emerald-50/70 text-emerald-800' };
+      return { dot: 'bg-[#16A34A]', text: 'Temps réel actif', box: 'border-[#E5E4DF] bg-white text-[#0D1B3D]' };
     }
     if (connectionState === 'connected_degraded') {
       return { dot: 'bg-amber-500', text: 'Rattrapage SQL actif', box: 'border-amber-200 bg-amber-50/70 text-amber-800' };
     }
     if (connectionState === 'resyncing' || connectionState === 'connecting') {
-      return { dot: 'bg-sky-500 animate-pulse', text: 'Synchronisation…', box: 'border-slate-200 bg-white text-slate-600' };
+      return { dot: 'bg-[#0D1B3D] animate-pulse', text: 'Synchronisation…', box: 'border-[#E5E4DF] bg-white text-slate-600' };
     }
-    return { dot: 'bg-slate-400', text: 'Reconnexion…', box: 'border-slate-200 bg-white text-slate-600' };
+    return { dot: 'bg-slate-400', text: 'Reconnexion…', box: 'border-[#E5E4DF] bg-white text-slate-600' };
   })();
 
   const zoneTabs: Array<{ key: ZoneTab; label: string; badge?: number }> = [
@@ -465,29 +465,41 @@ export default function ControlCenterPage() {
 
   return (
     <div className="space-y-4">
-      {/* Barre d'état temps réel & gouvernance (sans doublon du titre Topbar) */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className={`inline-flex items-center gap-2 px-2.5 h-8 rounded-lg border text-xs font-medium ${streamBadge.box}`}>
-            <span className={`w-2 h-2 rounded-full ${streamBadge.dot}`} />
+      {/* Barre d'état temps réel & gouvernance + onglets soulignés */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E4DF] pb-2">
+        <nav aria-label="Zones du Centre de contrôle" className="-mb-2">
+          <TabStrip
+            variant="underline"
+            className="border-b-0"
+            activeId={activeTab}
+            onChange={(id) => setActiveTab(id as ZoneTab)}
+            tabs={zoneTabs.map((tab) => ({
+              id: tab.key,
+              label: tab.label,
+              count: typeof tab.badge === 'number' && tab.badge > 0 ? tab.badge : undefined,
+            }))}
+          />
+        </nav>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-md border text-xs font-medium ${streamBadge.box}`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${streamBadge.dot}`} />
             <span>{streamBadge.text}</span>
             {lastCursorSeq && (
-              <span className="font-mono text-[10px] opacity-70">#{lastCursorSeq}</span>
+              <span className="font-mono text-[10px] text-slate-400">#{lastCursorSeq}</span>
             )}
           </div>
 
           {retention && (
             <div
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-[#E5E4DF] bg-white text-[11px] text-slate-500 tabular-nums"
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-md border border-[#E5E4DF] bg-white text-[11px] text-slate-500 tabular-nums"
               title="Politique de conservation configurée sur cet espace"
             >
               <Clock className="w-3 h-3 text-slate-400" />
               <span>Rétention {retention.operationalDays}j / {retention.sensitiveDays}j</span>
             </div>
           )}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -495,7 +507,7 @@ export default function ControlCenterPage() {
               void fetchTeam();
               void fetchAlerts(includeAcknowledged);
             }}
-            className="px-3 h-9 rounded-xl border border-[#0D1B3D]/10 bg-white/90 hover:bg-white shadow-[0_1px_2px_rgba(13,27,61,0.04)] active:scale-[0.97] text-xs font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 transition-all cursor-pointer"
+            className="px-2.5 h-8 rounded-md border border-[#E5E4DF] bg-white hover:bg-[#FAFAF8] active:scale-[0.98] text-xs font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
             <span className="hidden sm:inline">Actualiser</span>
@@ -505,7 +517,7 @@ export default function ControlCenterPage() {
             <button
               type="button"
               onClick={handleOpenGovernance}
-              className="px-3.5 h-9 rounded-xl bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_12px_-4px_rgba(13,27,61,0.4)] active:scale-[0.97] inline-flex items-center gap-1.5 transition-all cursor-pointer"
+              className="px-3 h-8 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-medium active:scale-[0.98] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>Délégation & Rétention</span>
@@ -515,24 +527,11 @@ export default function ControlCenterPage() {
       </div>
 
       {(streamNotice || errorMsg) && (
-        <div className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
+        <div className="px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
           <span>{errorMsg || streamNotice}</span>
         </div>
       )}
-
-      {/* Navigation spring entre les 4 zones fonctionnelles */}
-      <nav aria-label="Zones du Centre de contrôle">
-        <TabStrip
-          activeId={activeTab}
-          onChange={(id) => setActiveTab(id as ZoneTab)}
-          tabs={zoneTabs.map((tab) => ({
-            id: tab.key,
-            label: tab.label,
-            count: typeof tab.badge === 'number' && tab.badge > 0 ? tab.badge : undefined,
-          }))}
-        />
-      </nav>
 
       {/* Contenu actif */}
       {activeTab === 'overview' && (

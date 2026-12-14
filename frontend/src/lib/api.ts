@@ -287,13 +287,105 @@ export const workspaceApi = {
   },
 
   getAiConfig: async (workspaceId: string) => {
-    const res = await apiRequest(`/workspaces/${workspaceId}/ai`);
-    return res.aiConfig;
+    const res = await apiRequest(`/workspaces/${workspaceId}/ai-config`);
+    return res.data?.aiConfig || res.aiConfig || res.data || res;
+  },
+
+  updateAiConfig: async (workspaceId: string, data: Record<string, any>) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/ai-config`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+    return res.data?.aiConfig || res.aiConfig || res.data || res;
   },
 
   getKnowledge: async (workspaceId: string) => {
     const res = await apiRequest(`/workspaces/${workspaceId}/knowledge`);
     return res.articles || [];
+  },
+
+  listKnowledgeSources: async (
+    workspaceId: string,
+    params?: {
+      status?: string;
+      type?: string;
+      category?: string;
+      search?: string;
+      sortBy?: string;
+      sortDir?: 'asc' | 'desc';
+      page?: number;
+      limit?: number;
+    }
+  ) => {
+    const query = new URLSearchParams();
+    if (params?.status) query.set('status', params.status);
+    if (params?.type) query.set('type', params.type);
+    if (params?.category) query.set('category', params.category);
+    if (params?.search) query.set('search', params.search);
+    if (params?.sortBy) query.set('sortBy', params.sortBy);
+    if (params?.sortDir) query.set('sortDir', params.sortDir);
+    if (params?.page) query.set('page', String(params.page));
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/sources${qs ? `?${qs}` : ''}`);
+  },
+
+  getKnowledgeSourceDetail: async (workspaceId: string, sourceId: string) => {
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/sources/${sourceId}`);
+  },
+
+  uploadKnowledgeDocument: async (
+    workspaceId: string,
+    payload: { file: File; name?: string; category?: string; replaceSourceId?: string }
+  ) => {
+    const formData = new FormData();
+    formData.append('file', payload.file);
+    if (payload.name?.trim()) formData.append('name', payload.name.trim());
+    if (payload.category?.trim()) formData.append('category', payload.category.trim());
+    if (payload.replaceSourceId) formData.append('replaceSourceId', payload.replaceSourceId);
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/documents`, {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  updateKnowledgeSource: async (
+    workspaceId: string,
+    sourceId: string,
+    data: { name?: string; category?: string }
+  ) => {
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/sources/${sourceId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
+  retryKnowledgeSource: async (workspaceId: string, sourceId: string) => {
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/sources/${sourceId}/retry`, {
+      method: 'POST',
+    });
+  },
+
+  reindexKnowledgeSource: async (workspaceId: string, sourceId: string) => {
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/sources/${sourceId}/reindex`, {
+      method: 'POST',
+    });
+  },
+
+  deleteKnowledgeSource: async (workspaceId: string, sourceId: string) => {
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/sources/${sourceId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  queryKnowledgeRag: async (
+    workspaceId: string,
+    data: { question: string; responseMode?: 'concise' | 'detailed'; maxSources?: number }
+  ) => {
+    return apiRequest(`/workspaces/${workspaceId}/knowledge/query`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   },
 
   getWhatsAppConfig: async (workspaceId: string) => {
@@ -398,6 +490,11 @@ export const agentApi = {
       customerPhone?: string;
       customerEmail?: string;
       dueAt?: string;
+      handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID';
+      sourceOrigin?: 'MANUAL' | 'AI_PROPOSED' | 'CONVERSATION';
+      recommendedEstablishmentId?: string | null;
+      selectedEstablishmentId?: string | null;
+      conversationId?: string | null;
     }
   ) => {
     const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets`, {
@@ -415,6 +512,39 @@ export const agentApi = {
     return res.ticket || res.data?.ticket || res.data || res;
   },
 
+  updateTicket: async (
+    workspaceId: string,
+    ticketId: string,
+    data: {
+      status?: string;
+      priority?: string;
+      note?: string;
+      isPublic?: boolean;
+      resolutionSummary?: string;
+      handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID';
+      recommendedEstablishmentId?: string | null;
+      selectedEstablishmentId?: string | null;
+      customerEmail?: string | null;
+    }
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+    return res.ticket || res.data?.ticket || res.data || res;
+  },
+
+  resendTicketEmail: async (
+    workspaceId: string,
+    ticketId: string,
+    data?: { customerEmail?: string }
+  ) => {
+    return apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}/resend-email`, {
+      method: 'POST',
+      body: JSON.stringify(data || {}),
+    });
+  },
+
   shareTicket: async (
     workspaceId: string,
     ticketId: string,
@@ -427,21 +557,81 @@ export const agentApi = {
     return res.data;
   },
 
+  revokeTicketShare: async (workspaceId: string, ticketId: string, agentId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}/shares/${agentId}`, {
+      method: 'DELETE',
+    });
+    return res.data || res;
+  },
+
+  attachMessageToTicket: async (
+    workspaceId: string,
+    ticketId: string,
+    data: { messageId: string; isPublic?: boolean; note?: string | null }
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}/attach-message`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return res.data || res;
+  },
+
   reassignTicket: async (
     workspaceId: string,
     ticketId: string,
-    data: { newAgentId: string; reason?: string }
+    data: { newAgentId: string; reason: string; handoffSummary?: string }
   ) => {
     const res = await apiRequest(`/workspaces/${workspaceId}/agent/tickets/${ticketId}/reassign`, {
       method: 'POST',
       body: JSON.stringify(data),
     });
-    return res.data;
+    return res.ticket || res.data || res;
+  },
+
+  lookupReceptionTicket: async (workspaceId: string, query: string) => {
+    const res = await apiRequest(
+      `/workspaces/${workspaceId}/agent/reception/lookup?q=${encodeURIComponent(query)}`
+    );
+    return res.ticket || res.data?.ticket || null;
+  },
+
+  listReceptionVisits: async (workspaceId: string, establishmentId?: string) => {
+    const qs = establishmentId ? `?establishmentId=${encodeURIComponent(establishmentId)}` : '';
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/reception/visits${qs}`);
+    return res.visits || res.data?.visits || [];
+  },
+
+  checkInReceptionTicket: async (
+    workspaceId: string,
+    ticketId: string,
+    data: { establishmentId?: string | null; orientationNote?: string; orientToAgentId?: string | null }
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/reception/${ticketId}/check-in`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    return res.ticket || res.data?.ticket || res;
+  },
+
+  getTicketConfig: async (workspaceId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/ticket-config`);
+    return res.config || res.data?.config || { autoCloseDelayHours: 72, autoCloseReminderHoursBefore: 12, allowCustomerAgencySelection: true };
+  },
+
+  updateTicketConfig: async (
+    workspaceId: string,
+    data: { autoCloseDelayHours?: number; autoCloseReminderHoursBefore?: number; allowCustomerAgencySelection?: boolean }
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/ticket-config`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+    return res.config || res.data?.config || res;
   },
 
   getConversations: async (
     workspaceId: string,
-    scope?: 'default' | 'mine' | 'shared' | 'unassigned',
+    scope?: 'default' | 'mine' | 'shared' | 'unassigned' | 'ai',
     options?: { search?: string; limit?: number; offset?: number }
   ) => {
     const params = new URLSearchParams();
@@ -471,6 +661,61 @@ export const agentApi = {
       body: JSON.stringify({ status }),
     });
     return res.conversation || res.data?.conversation || res;
+  },
+
+  toggleConversationAiPause: async (
+    workspaceId: string,
+    conversationId: string,
+    paused: boolean
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/ai-pause`, {
+      method: 'PATCH',
+      body: JSON.stringify({ paused }),
+    });
+    return res.conversation || res.data?.conversation || res;
+  },
+
+  takeOverConversation: async (
+    workspaceId: string,
+    conversationId: string,
+    reason?: string
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/takeover`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+    return res.data || res;
+  },
+
+  acceptHandoffProposal: async (workspaceId: string, conversationId: string) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/handoff/accept`, {
+      method: 'POST',
+    });
+    return res.data || res;
+  },
+
+  declineHandoffProposal: async (
+    workspaceId: string,
+    conversationId: string,
+    reason?: string
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/handoff/decline`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+    return res.data || res;
+  },
+
+  proposeConversationHandoff: async (
+    workspaceId: string,
+    conversationId: string,
+    payload?: { targetRole?: string; reasonLabel?: string }
+  ) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/agent/conversations/${conversationId}/handoff/propose`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    });
+    return res.data || res;
   },
 
   reassignConversation: async (
@@ -564,6 +809,59 @@ export const agentApi = {
     });
   },
 
+  getConversationCopilot: async (workspaceId: string, conversationId: string) => {
+    const res = await apiRequest(
+      `/workspaces/${workspaceId}/agent/conversations/${conversationId}/copilot`
+    );
+    return res.data || res;
+  },
+
+  triggerConversationCopilot: async (
+    workspaceId: string,
+    conversationId: string,
+    options?: { forceRefresh?: boolean }
+  ) => {
+    const res = await apiRequest(
+      `/workspaces/${workspaceId}/agent/conversations/${conversationId}/copilot/analyze`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ forceRefresh: Boolean(options?.forceRefresh) }),
+      }
+    );
+    return res.data?.insight || res.insight || res.data || res;
+  },
+
+  reformulateCopilotProposal: async (
+    workspaceId: string,
+    conversationId: string,
+    insightId: string,
+    tone: 'concise' | 'empathetic' | 'detailed'
+  ) => {
+    const res = await apiRequest(
+      `/workspaces/${workspaceId}/agent/conversations/${conversationId}/copilot/${insightId}/reformulate`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ tone }),
+      }
+    );
+    return res.data || res;
+  },
+
+  trackCopilotProposalEvent: async (
+    workspaceId: string,
+    conversationId: string,
+    insightId: string,
+    data: { eventType: 'EDITED' | 'USED' | 'SENT'; edited?: boolean; sentMessageId?: string }
+  ) => {
+    return apiRequest(
+      `/workspaces/${workspaceId}/agent/conversations/${conversationId}/copilot/${insightId}/track`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    );
+  },
+
   createConversation: async (
     workspaceId: string,
     data: {
@@ -605,7 +903,19 @@ export const agentApi = {
   linkConversationTicket: async (
     workspaceId: string,
     conversationId: string,
-    data: { title?: string; description?: string; priority?: string; category?: string; ticketId?: string; assignedAgentId?: string | null }
+    data: {
+      title?: string;
+      description?: string;
+      priority?: string;
+      category?: string;
+      ticketId?: string;
+      assignedAgentId?: string | null;
+      handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID';
+      sourceOrigin?: 'MANUAL' | 'AI_PROPOSED' | 'CONVERSATION';
+      recommendedEstablishmentId?: string | null;
+      customerEmail?: string;
+      customerPhone?: string;
+    }
   ) => {
     const res = await apiRequest(
       `/workspaces/${workspaceId}/agent/conversations/${conversationId}/ticket`,

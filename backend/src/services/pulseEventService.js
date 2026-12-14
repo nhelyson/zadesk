@@ -22,6 +22,18 @@ export const PULSE_EVENT_TYPES = {
   NOTIFICATION_READ_ALL: "NOTIFICATION_READ_ALL",
   CONVERSATION_READ_UPDATED: "CONVERSATION_READ_UPDATED",
   CONTROL_CENTER_BADGE_UPDATED: "CONTROL_CENTER_BADGE_UPDATED",
+  AI_SUPERVISION_UPDATED: "AI_SUPERVISION_UPDATED",
+  AI_HANDOFF_PROPOSED: "AI_HANDOFF_PROPOSED",
+  AI_HANDOFF_ACCEPTED: "AI_HANDOFF_ACCEPTED",
+  AI_HANDOFF_DECLINED: "AI_HANDOFF_DECLINED",
+  AI_HUMAN_TAKEOVER: "AI_HUMAN_TAKEOVER",
+  TICKET_CREATED: "TICKET_CREATED",
+  TICKET_UPDATED: "TICKET_UPDATED",
+  TICKET_STATUS_CHANGED: "TICKET_STATUS_CHANGED",
+  TICKET_PRIORITY_CHANGED: "TICKET_PRIORITY_CHANGED",
+  TICKET_ASSIGNED: "TICKET_ASSIGNED",
+  TICKET_REASSIGNED: "TICKET_REASSIGNED",
+  TICKET_SHARED: "TICKET_SHARED",
 };
 
 // Singleton Redis clients for pub/sub
@@ -185,7 +197,8 @@ export async function publishPublicChatEvent(conversationId, eventData) {
 
   try {
     const pub = getPublisher();
-    if (pub.status === "ready" || pub.status === "connecting" || pub.status === "connect") {
+    // Allow "wait" / "connecting" / "connect" / "ready" (ioredis queues publish cleanly during initial cold-start in workers)
+    if (pub && pub.status !== "end" && pub.status !== "close") {
       await pub.publish(channel, serialized);
       return payload;
     }
@@ -198,7 +211,11 @@ export async function publishPublicChatEvent(conversationId, eventData) {
 /**
  * Handler SSE public temps réel pour la page conversationnelle client (/api/public/companies/:slug/chat/:conversationId/stream).
  */
-export async function streamPublicChatEvents(req, res, { conversationId, initialTyping = null }) {
+export async function streamPublicChatEvents(
+  req,
+  res,
+  { conversationId, initialTyping = null, initialHandoffStatus = null }
+) {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache, no-transform",
@@ -212,6 +229,7 @@ export async function streamPublicChatEvents(req, res, { conversationId, initial
       connected: true,
       conversationId,
       typing: initialTyping || { isEnterpriseTyping: false, typingAgentName: null },
+      handoffStatus: initialHandoffStatus || null,
       serverTime: new Date().toISOString(),
     })}\n\n`
   );
@@ -320,6 +338,60 @@ export async function publishPulseConversationEvent(workspaceId, {
     category,
     assignedAgentId,
     assignedAgentName,
+  });
+}
+
+/**
+ * Helper to publish a ticket lifecycle event in Pulse (Workspace + authorized Agents)
+ */
+export async function publishPulseTicketEvent(workspaceId, {
+  type = PULSE_EVENT_TYPES.TICKET_UPDATED,
+  ticketId,
+  reference = null,
+  title = null,
+  description = null,
+  category = null,
+  status = null,
+  priority = null,
+  customerName = null,
+  customerPhone = null,
+  customerEmail = null,
+  assignedAgentId = null,
+  assignedAgentName = null,
+  previousAgentId = null,
+  conversationId = null,
+  slaDueAt = null,
+  createdAt = null,
+  updatedAt = null,
+  resolvedAt = null,
+  closedAt = null,
+  sharedAgentId = null,
+  accessLevel = null,
+}) {
+  if (!workspaceId || !ticketId) return null;
+  return publishPulseEvent(workspaceId, {
+    type,
+    ticketId,
+    reference,
+    title,
+    description,
+    category,
+    status,
+    priority,
+    customerName,
+    customerPhone,
+    customerEmail,
+    assignedAgentId: assignedAgentId || null,
+    assignedAgentName: assignedAgentName || null,
+    previousAgentId: previousAgentId || null,
+    conversationId: conversationId || null,
+    slaDueAt: slaDueAt || null,
+    createdAt: createdAt || null,
+    updatedAt: updatedAt || null,
+    resolvedAt: resolvedAt || null,
+    closedAt: closedAt || null,
+    sharedAgentId: sharedAgentId || null,
+    accessLevel: accessLevel || null,
   });
 }
 
@@ -447,31 +519,98 @@ export async function isAgentAuthorizedForPulseEvent(workspaceId, userId, userRo
     return true;
   }
 
+  const now = new Date();
+
+  // Ticket events: strictly enforce Ticket RBAC (assigned agent or active TicketShare only).
+  // Unassigned tickets (PENDING_ASSIGNMENT) and colleagues' tickets are NEVER delivered to AGENTs.
+  const isTicketEvent =
+    Boolean(event.ticketId) &&
+    [
+      PULSE_EVENT_TYPES.TICKET_CREATED,
+      PULSE_EVENT_TYPES.TICKET_UPDATED,
+      PULSE_EVENT_TYPES.TICKET_STATUS_CHANGED,
+      PULSE_EVENT_TYPES.TICKET_PRIORITY_CHANGED,
+      PULSE_EVENT_TYPES.TICKET_ASSIGNED,
+      PULSE_EVENT_TYPES.TICKET_REASSIGNED,
+      PULSE_EVENT_TYPES.TICKET_SHARED,
+    ].includes(event.type);
+
+  if (isTicketEvent) {
+    const authorizedTicket = await prisma.ticket.findFirst({
+      where: {
+        id: event.ticketId,
+        workspaceId,
+      },
+      select: {
+        id: true,
+        assignedAgentId: true,
+        shares: {
+          where: {
+            agentId: userId,
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+          select: { id: true },
+          take: 1,
+        },
+      },
+    });
+
+    if (!authorizedTicket) return false;
+    if (authorizedTicket.assignedAgentId === userId) return true;
+    if ((authorizedTicket.shares || []).length > 0) return true;
+    return false;
+  }
+
   if (!event.conversationId) {
     return false;
   }
 
-  const now = new Date();
   const authorizedConv = await prisma.conversation.findFirst({
     where: {
       id: event.conversationId,
       workspaceId,
-      OR: [
-        { assignedAgentId: userId },
-        {
-          shares: {
-            some: {
-              agentId: userId,
-              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-            },
-          },
-        },
-      ],
     },
-    select: { id: true },
+    select: {
+      id: true,
+      assignedAgentId: true,
+      aiPaused: true,
+      aiAutoReplyCount: true,
+      aiSupervisionState: true,
+      shares: {
+        where: {
+          agentId: userId,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+        select: { id: true },
+        take: 1,
+      },
+    },
   });
 
-  return Boolean(authorizedConv);
+  if (!authorizedConv) return false;
+  if (authorizedConv.assignedAgentId === userId) return true;
+  if ((authorizedConv.shares || []).length > 0) return true;
+
+  const supState =
+    authorizedConv.aiSupervisionState && typeof authorizedConv.aiSupervisionState === "object"
+      ? authorizedConv.aiSupervisionState
+      : null;
+  const proposedAgentId =
+    supState?.handoff?.status === "PENDING" ? supState.handoff.proposedAgentId : null;
+  if (proposedAgentId && proposedAgentId === userId && !authorizedConv.assignedAgentId) {
+    return true;
+  }
+
+  // Authorized read-only AI supervision for agents with explicit AI_CONVERSATIONS_VIEW delegation
+  const isAiManaged =
+    !authorizedConv.assignedAgentId &&
+    (supState?.supervisionStatus === "AI_ACTIVE" ||
+      (!authorizedConv.aiPaused && Number(authorizedConv.aiAutoReplyCount || 0) > 0));
+  if (isAiManaged && hasWorkspacePermission(membership, PERMISSIONS.AI_CONVERSATIONS_VIEW)) {
+    return true;
+  }
+
+  return false;
 }
 
 /**

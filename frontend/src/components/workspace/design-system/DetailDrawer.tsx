@@ -54,30 +54,30 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
             transition={{ duration: prefersReducedMotion ? 0.01 : 0.2, ease: 'easeOut' }}
             onClick={onClose}
             aria-hidden="true"
-            className="fixed inset-0 bg-[#0D1B3D]/24 backdrop-blur-[3px]"
+            className="fixed inset-0 bg-[#0D1B3D]/18 backdrop-blur-[1px]"
           />
           <motion.aside
             key="drawer-sheet"
-            initial={prefersReducedMotion ? { opacity: 0 } : { x: '100%', opacity: 0.92 }}
-            animate={prefersReducedMotion ? { opacity: 1 } : { x: 0, opacity: 1 }}
-            exit={prefersReducedMotion ? { opacity: 0 } : { x: '100%', opacity: 0.92 }}
+            initial={prefersReducedMotion ? { opacity: 0 } : { x: '100%' }}
+            animate={prefersReducedMotion ? { opacity: 1 } : { x: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { x: '100%' }}
             transition={
               prefersReducedMotion
                 ? { duration: 0.01 }
-                : { type: 'spring', bounce: 0, duration: 0.34 }
+                : { type: 'spring', bounce: 0, duration: 0.28 }
             }
             className={cn(
-              'relative z-10 w-full h-full bg-white/95 backdrop-blur-2xl border-l border-[#0D1B3D]/10 shadow-[-16px_0_48px_-16px_rgba(13,27,61,0.22)] flex flex-col min-h-0',
+              'relative z-10 w-full h-full bg-white border-l border-[#E5E4DF] shadow-[-8px_0_28px_-12px_rgba(13,27,61,0.14)] flex flex-col min-h-0',
               widthClass
             )}
           >
-            <header className="h-[56px] px-5 bg-white/82 backdrop-blur-xl border-b border-[#0D1B3D]/8 flex items-center justify-between gap-2 shrink-0">
+            <header className="h-12 px-4 bg-white border-b border-[#E5E4DF] flex items-center justify-between gap-2 shrink-0">
               <div className="min-w-0">
-                <div className="text-[14.5px] font-bold tracking-[-0.018em] text-[#0D1B3D] truncate">
+                <div className="text-[13.5px] font-semibold tracking-[-0.015em] text-[#0D1B3D] truncate">
                   {title}
                 </div>
                 {subtitle && (
-                  <div className="text-[11.5px] text-slate-500 truncate mt-0.5">{subtitle}</div>
+                  <div className="text-[11px] text-slate-500 truncate">{subtitle}</div>
                 )}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -86,19 +86,19 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
                   type="button"
                   onClick={onClose}
                   aria-label="Fermer le panneau"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EE] active:scale-95 transition-all cursor-pointer"
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] active:scale-95 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             </header>
 
-            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#0D1B3D]/7">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-[#ECEBE6]">
               {children}
             </div>
 
             {footer && (
-              <footer className="px-5 py-3.5 bg-[#F8F7F3]/90 backdrop-blur-md border-t border-[#0D1B3D]/8 shrink-0">
+              <footer className="px-4 py-3 bg-[#FAFAF8] border-t border-[#E5E4DF] shrink-0">
                 {footer}
               </footer>
             )}
@@ -153,14 +153,14 @@ export const ActionModal: React.FC<ActionModalProps> = ({
             transition={{ duration: prefersReducedMotion ? 0.01 : 0.18 }}
             onClick={onClose}
             aria-hidden="true"
-            className="fixed inset-0 bg-[#0D1B3D]/30 backdrop-blur-[4px]"
+            className="fixed inset-0 bg-[#0D1B3D]/22 backdrop-blur-[2px]"
           />
           <motion.div
             key="modal-dialog"
             initial={
               prefersReducedMotion
                 ? { opacity: 0 }
-                : { opacity: 0, scale: 0.96, y: 10 }
+                : { opacity: 0, scale: 0.97, y: 6 }
             }
             animate={
               prefersReducedMotion
@@ -170,22 +170,22 @@ export const ActionModal: React.FC<ActionModalProps> = ({
             exit={
               prefersReducedMotion
                 ? { opacity: 0 }
-                : { opacity: 0, scale: 0.97, y: 6 }
+                : { opacity: 0, scale: 0.98, y: 4 }
             }
             transition={
               prefersReducedMotion
                 ? { duration: 0.01 }
-                : { type: 'spring', bounce: 0, duration: 0.3 }
+                : { type: 'spring', bounce: 0, duration: 0.24 }
             }
             onClick={(e) => e.stopPropagation()}
             className={cn(
-              'relative z-10 w-full max-h-[90dvh] rounded-2xl zalisk-popover-glass flex flex-col overflow-hidden',
+              'relative z-10 w-full max-h-[90dvh] rounded-xl zalisk-popover-glass flex flex-col overflow-hidden',
               maxWidthClass
             )}
           >
-            <div className="px-5 py-4 border-b border-[#0D1B3D]/8 flex items-center justify-between gap-3 shrink-0 bg-white/80">
+            <div className="px-5 py-3.5 border-b border-[#E5E4DF] flex items-center justify-between gap-3 shrink-0 bg-white">
               <div className="min-w-0">
-                <h3 className="text-[15px] font-bold tracking-[-0.018em] text-[#0D1B3D] truncate">
+                <h3 className="text-[14px] font-semibold tracking-[-0.015em] text-[#0D1B3D] truncate">
                   {title}
                 </h3>
                 {subtitle && (
@@ -196,7 +196,7 @@ export const ActionModal: React.FC<ActionModalProps> = ({
                 type="button"
                 onClick={onClose}
                 aria-label="Fermer la fenêtre"
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EE] active:scale-95 transition-all cursor-pointer shrink-0"
+                className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] active:scale-95 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>

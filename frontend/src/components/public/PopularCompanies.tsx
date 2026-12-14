@@ -23,13 +23,13 @@ export function PopularCompanies({ companies }: PopularCompaniesProps) {
             Entreprises populaires
           </h2>
           <p className="text-sm text-slate-600 mt-1">
-            Accédez directement aux coordonnées et canaux d&apos;assistance officiels.
+            Accédez directement aux coordonnées et canaux d&apos;assistance.
           </p>
         </div>
 
         <Link
           href="/entreprises"
-          className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-700 hover:text-emerald-800 group self-start sm:self-auto"
+          className="inline-flex items-center gap-1.5 text-sm font-bold text-[#0D1B3D] hover:text-[#182C5E] group self-start sm:self-auto"
         >
           <span>Voir toutes les entreprises</span>
           <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />

@@ -75,31 +75,30 @@ export function PublicHero() {
 
   return (
     <section className="relative bg-gradient-to-b from-slate-50 via-white to-slate-50/50 pt-12 pb-16 sm:pt-16 sm:pb-24 border-b border-slate-200/80 overflow-hidden">
-      {/* Background Subtle Grid / Glow */}
+      {/* Background Subtle Grid */}
       <div className="absolute inset-0 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:24px_24px] opacity-40 pointer-events-none" />
-      <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[300px] bg-emerald-100/40 rounded-full blur-3xl pointer-events-none" />
 
       <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
         {/* Country Badge */}
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold mb-6 shadow-sm">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-slate-200 text-[#0D1B3D] text-xs font-semibold mb-6 shadow-2xs">
           <span>🇨🇬</span>
           <span>Le portail centralisé du SAV au Congo</span>
         </div>
 
         {/* Main Title */}
-        <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-slate-900 tracking-tight leading-[1.15] mb-4">
-          Trouvez le <span className="text-emerald-600 underline decoration-emerald-300 decoration-wavy decoration-2">SAV</span> d&apos;une entreprise
+        <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black text-[#0D1B3D] tracking-tight leading-[1.15] mb-4">
+          Trouvez le <span className="underline decoration-[#0D1B3D]/30 decoration-2 underline-offset-4">SAV</span> d&apos;une entreprise
         </h1>
 
         {/* Subtitle */}
         <p className="text-base sm:text-lg text-slate-600 max-w-2xl mx-auto mb-8 sm:mb-10 leading-relaxed">
-          Recherchez une entreprise, une marque ou un service et trouvez rapidement les informations officielles et les moyens de contacter son service après-vente.
+          Recherchez une entreprise, une marque ou un service et trouvez rapidement les informations et les moyens de contacter son service après-vente.
         </p>
 
         {/* Search Container */}
         <div className="relative max-w-2xl mx-auto text-left" ref={dropdownRef}>
           <form onSubmit={handleSearchSubmit} className="relative z-20">
-            <div className="relative flex items-center shadow-lg hover:shadow-xl focus-within:shadow-xl focus-within:ring-2 focus-within:ring-emerald-500 rounded-2xl bg-white border border-slate-300 transition-all">
+            <div className="relative flex items-center shadow-lg hover:shadow-xl focus-within:shadow-xl focus-within:ring-2 focus-within:ring-[#0D1B3D]/25 focus-within:border-[#0D1B3D] rounded-2xl bg-white border border-slate-300 transition-all">
               <div className="pl-4 sm:pl-5 text-slate-400">
                 <Search className="w-5 h-5 sm:w-6 sm:h-6" />
               </div>
@@ -117,7 +116,7 @@ export function PublicHero() {
 
               <div className="absolute right-3 flex items-center gap-2">
                 {isLoading && (
-                  <Loader2 className="w-5 h-5 text-emerald-600 animate-spin mr-1" />
+                  <Loader2 className="w-5 h-5 text-[#0D1B3D] animate-spin mr-1" />
                 )}
                 {query && !isLoading && (
                   <button
@@ -134,7 +133,7 @@ export function PublicHero() {
                 )}
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-xl transition-colors hidden sm:inline-flex items-center gap-1 shadow-sm"
+                  className="px-4 py-2 bg-[#0D1B3D] hover:bg-[#182C5E] text-white text-sm font-semibold rounded-xl transition-colors hidden sm:inline-flex items-center gap-1 shadow-sm"
                 >
                   <span>Trouver</span>
                 </button>
@@ -149,7 +148,7 @@ export function PublicHero() {
                 <div>
                   <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-100 text-xs font-semibold text-slate-500 uppercase tracking-wider flex items-center justify-between">
                     <span>Entreprises trouvées ({results.length})</span>
-                    <span className="text-[11px] text-emerald-600 font-normal">Accès direct SAV</span>
+                    <span className="text-[11px] text-slate-600 font-normal">Accès direct SAV</span>
                   </div>
                   <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
                     {results.map((comp) => (
@@ -157,7 +156,7 @@ export function PublicHero() {
                         key={comp.id}
                         href={`/entreprises/${comp.slug}`}
                         onClick={() => setIsOpen(false)}
-                        className="flex items-center justify-between p-3.5 sm:p-4 hover:bg-emerald-50/60 transition-colors group"
+                        className="flex items-center justify-between p-3.5 sm:p-4 hover:bg-slate-50 transition-colors group"
                       >
                         <div className="flex items-center gap-3.5">
                           <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center font-bold text-slate-700 overflow-hidden flex-shrink-0">
@@ -169,12 +168,9 @@ export function PublicHero() {
                           </div>
                           <div>
                             <div className="flex items-center gap-1.5">
-                              <span className="font-bold text-slate-900 group-hover:text-emerald-700 text-sm sm:text-base">
+                              <span className="font-bold text-slate-900 group-hover:text-[#0D1B3D] text-sm sm:text-base">
                                 {comp.name}
                               </span>
-                              {comp.verified && (
-                                <CheckCircle className="w-4 h-4 text-emerald-500 fill-emerald-100" />
-                              )}
                             </div>
                             <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
                               <span>{comp.category}</span>
@@ -193,12 +189,12 @@ export function PublicHero() {
 
                         <div className="flex items-center gap-2">
                           {comp.supportWhatsApp && (
-                            <span className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-emerald-700 bg-emerald-100/70 px-2 py-1 rounded-lg">
+                            <span className="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-700 bg-slate-100 px-2 py-1 rounded-lg">
                               <MessageSquare className="w-3 h-3" />
                               <span>WhatsApp</span>
                             </span>
                           )}
-                          <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-600 group-hover:translate-x-0.5 transition-all" />
+                          <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#0D1B3D] group-hover:translate-x-0.5 transition-all" />
                         </div>
                       </Link>
                     ))}
@@ -207,7 +203,7 @@ export function PublicHero() {
                     <Link
                       href={`/entreprises?search=${encodeURIComponent(query.trim())}`}
                       onClick={() => setIsOpen(false)}
-                      className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+                      className="text-xs font-semibold text-[#0D1B3D] hover:underline"
                     >
                       Voir tous les résultats pour &quot;{query}&quot; →
                     </Link>
@@ -225,7 +221,7 @@ export function PublicHero() {
                     <Link
                       href="/entreprises"
                       onClick={() => setIsOpen(false)}
-                      className="mt-3 inline-block text-xs font-semibold text-emerald-600 hover:underline"
+                      className="mt-3 inline-block text-xs font-semibold text-[#0D1B3D] hover:underline"
                     >
                       Explorer l&apos;annuaire complet →
                     </Link>
@@ -247,7 +243,7 @@ export function PublicHero() {
                 setQuery(item);
                 router.push(`/entreprises?search=${encodeURIComponent(item)}`);
               }}
-              className="px-3 py-1 bg-white hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200 rounded-full transition-colors shadow-2xs"
+              className="px-3 py-1 bg-white hover:bg-slate-100 hover:text-[#0D1B3D] border border-slate-200 rounded-full transition-colors shadow-2xs"
             >
               {item}
             </button>

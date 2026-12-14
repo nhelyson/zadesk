@@ -11,6 +11,7 @@ import {
   getAgents,
   getAgencies,
   getAiConfig,
+  updateAiConfig,
   getKnowledge,
   getAnalytics,
   createInvitation,
@@ -46,6 +47,7 @@ import { requireAuth, requireWorkspaceRole } from "../middleware/requireAuth.js"
 import { checkNameRateLimiter, invitationRateLimiter } from "../middleware/rateLimiter.js";
 import agentRoutes from "./agentRoutes.js";
 import controlCenterRoutes from "./controlCenterRoutes.js";
+import knowledgeRoutes from "./knowledgeRoutes.js";
 import * as controlCenterController from "../controllers/controlCenterController.js";
 import { queueManager } from "../queues/queueManager.js";
 
@@ -128,7 +130,18 @@ router.delete("/:workspaceId/establishments/:establishmentId", requireWorkspaceR
 // Backward-compatible alias for legacy agency route
 router.get("/:workspaceId/agencies", getEstablishments);
 router.get("/:workspaceId/ai-config", getAiConfig);
+router.put(
+  "/:workspaceId/ai-config",
+  requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]),
+  updateAiConfig
+);
+router.patch(
+  "/:workspaceId/ai-config",
+  requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]),
+  updateAiConfig
+);
 router.get("/:workspaceId/knowledge", getKnowledge);
+router.use("/:workspaceId/knowledge", knowledgeRoutes);
 router.get("/:workspaceId/analytics", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getAnalytics);
 
 // BullMQ Multi-tenant Queue Observability

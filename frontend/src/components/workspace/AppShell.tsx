@@ -162,11 +162,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
   }
 
   return (
-    <div className="h-dvh w-full bg-[#F1F0EA] flex overflow-hidden antialiased selection:bg-[#0D1B3D] selection:text-white">
+    <div className="h-dvh w-full bg-[#FAFAF8] flex overflow-hidden antialiased selection:bg-[#0D1B3D] selection:text-white">
       <Sidebar />
 
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden md:pt-2">
-        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden zalisk-workspace-sheet md:rounded-tl-[22px] md:border-t md:border-l md:border-[#0D1B3D]/[0.09]">
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden zalisk-workspace-sheet">
           <Topbar />
 
           {isActualAdminOrOwner && userRole === 'AGENT' && (
@@ -243,17 +243,13 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
               <div className="flex-1 min-h-0 flex flex-col w-full h-full">{children}</div>
             </main>
           ) : (
-            <main className="flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6 lg:px-8 pb-24 md:pb-8">
+            <main className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 lg:px-7 pb-20 md:pb-7">
               <motion.div
                 key={pathname}
-                initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={
-                  prefersReducedMotion
-                    ? { duration: 0.01 }
-                    : { type: 'spring', bounce: 0, duration: 0.3 }
-                }
-                className="max-w-[1560px] mx-auto w-full"
+                initial={prefersReducedMotion ? false : { opacity: 0.94 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: prefersReducedMotion ? 0.01 : 0.12, ease: 'easeOut' }}
+                className="max-w-[1600px] mx-auto w-full"
               >
                 {children}
               </motion.div>

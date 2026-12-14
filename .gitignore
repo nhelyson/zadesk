@@ -49,3 +49,5 @@ postgres_data/
 redis_data/
 ollama_models/
 .docker/
+backups/
+docker/backups/rag/

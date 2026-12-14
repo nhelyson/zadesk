@@ -72,6 +72,7 @@ enum ConversationStatus {
 enum MessageType {
   CUSTOMER
   AGENT_REPLY
+  AI
   INTERNAL_NOTE
   SYSTEM
 }
@@ -108,6 +109,7 @@ model User {
   agentProfiles            AgentProfile[]
   assignedTickets          Ticket[]              @relation("AssignedAgentTickets")
   createdTickets           Ticket[]              @relation("CreatedTickets")
+  checkedInTickets         Ticket[]              @relation("AgencyCheckedInTickets")
   receivedTicketShares     TicketShare[]         @relation("ReceivedTicketShares")
   createdTicketShares      TicketShare[]         @relation("CreatedTicketShares")
   prevAssignments          TicketAssignment[]       @relation("PrevAgentAssignments")
@@ -166,6 +168,8 @@ model Workspace {
   businessHours        Json?
   lastAuditSeq         BigInt       @default(0)
   auditRetentionConfig Json?
+  aiAutomationConfig   Json?
+  ticketConfig         Json?
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @updatedAt
 
@@ -442,28 +446,48 @@ model Ticket {
   customerName    String
   customerPhone   String?
   customerEmail   String?
-  slaDueAt        DateTime?
-  resolvedAt      DateTime?
-  closedAt        DateTime?
-  conversationId  String?
-  metadata        Json?
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
+  slaDueAt                   DateTime?
+  resolvedAt                 DateTime?
+  closedAt                   DateTime?
+  conversationId             String?
+  handlingMode               String            @default("REMOTE") // REMOTE, IN_AGENCY, HYBRID
+  sourceOrigin               String            @default("MANUAL") // MANUAL, AI_PROPOSED, CONVERSATION
+  publicTokenHash            String?
+  recommendedEstablishmentId String?
+  selectedEstablishmentId    String?
+  agencyArrivedAt            DateTime?
+  agencyArrivedById          String?
+  agencyEstablishmentId      String?
+  resolutionSummary          String?
+  resolutionConfirmedAt      DateTime?
+  autoCloseAt                DateTime?
+  autoCloseNotifiedAt        DateTime?
+  reopenCount                Int               @default(0)
+  metadata                   Json?
+  createdAt                  DateTime          @default(now())
+  updatedAt                  DateTime          @updatedAt
 
-  workspace       Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  assignedAgent   User?             @relation("AssignedAgentTickets", fields: [assignedAgentId], references: [id], onDelete: SetNull)
-  createdBy       User?             @relation("CreatedTickets", fields: [createdById], references: [id], onDelete: SetNull)
-  conversation    Conversation?     @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  workspace                  Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  assignedAgent              User?             @relation("AssignedAgentTickets", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  createdBy                  User?             @relation("CreatedTickets", fields: [createdById], references: [id], onDelete: SetNull)
+  agencyArrivedBy            User?             @relation("AgencyCheckedInTickets", fields: [agencyArrivedById], references: [id], onDelete: SetNull)
+  conversation               Conversation?     @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  recommendedEstablishment   Establishment?    @relation("RecommendedTicketEstablishment", fields: [recommendedEstablishmentId], references: [id], onDelete: SetNull)
+  selectedEstablishment      Establishment?    @relation("SelectedTicketEstablishment", fields: [selectedEstablishmentId], references: [id], onDelete: SetNull)
+  agencyEstablishment        Establishment?    @relation("AgencyCheckedInEstablishment", fields: [agencyEstablishmentId], references: [id], onDelete: SetNull)
 
-  assignments     TicketAssignment[]
-  shares          TicketShare[]
-  activities      TicketActivity[]
+  assignments                TicketAssignment[]
+  shares                     TicketShare[]
+  activities                 TicketActivity[]
 
   @@unique([workspaceId, reference])
   @@index([workspaceId])
   @@index([workspaceId, assignedAgentId])
   @@index([workspaceId, status])
   @@index([workspaceId, priority])
+  @@index([workspaceId, handlingMode])
+  @@index([publicTokenHash])
+  @@index([status, autoCloseAt])
   @@map("tickets")
 }
 
@@ -474,6 +498,7 @@ model TicketAssignment {
   newAgentId      String?
   assignedById    String?
   reason          String?
+  handoffSummary  String?
   createdAt       DateTime  @default(now())
 
   ticket          Ticket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
@@ -505,17 +530,20 @@ model TicketShare {
 }
 
 model TicketActivity {
-  id        String    @id @default(cuid())
-  ticketId  String
-  authorId  String?
-  type      String    // STATUS_CHANGE, NOTE, ASSIGNMENT, PRIORITY_CHANGE, RESOLUTION
-  content   String
-  createdAt DateTime  @default(now())
+  id          String    @id @default(cuid())
+  ticketId    String
+  authorId    String?
+  type        String    // STATUS_CHANGE, NOTE, ASSIGNMENT, PRIORITY_CHANGE, RESOLUTION, CUSTOMER_REPLY, AGENCY_ARRIVAL, AUTO_CLOSE_REMINDER, AUTO_CLOSED, REOPENED
+  content     String
+  isPublic    Boolean   @default(false)
+  attachments Json?
+  createdAt   DateTime  @default(now())
 
-  ticket    Ticket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  author    User?     @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  ticket      Ticket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author      User?     @relation(fields: [authorId], references: [id], onDelete: SetNull)
 
   @@index([ticketId])
+  @@index([ticketId, isPublic])
   @@map("ticket_activities")
 }
 
@@ -530,8 +558,14 @@ model Conversation {
   channel         String                @default("PORTAL") // PORTAL, WHATSAPP, EMAIL
   status          ConversationStatus    @default(ACTIVE)
   priority        TicketPriority        @default(MEDIUM)
-  publicTokenHash String?
-  lastMessageAt   DateTime              @default(now())
+  publicTokenHash      String?
+  aiPaused             Boolean               @default(false)
+  aiPausedReason       String?
+  aiAutoReplyCount     Int                   @default(0)
+  aiClarificationCount Int                   @default(0)
+  aiDiagnosticSent     Boolean               @default(false)
+  aiSupervisionState   Json?
+  lastMessageAt        DateTime              @default(now())
   createdAt       DateTime              @default(now())
   updatedAt       DateTime              @updatedAt
 
@@ -852,7 +886,10 @@ model Establishment {
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt
 
-  workspace       Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspace          Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  recommendedTickets Ticket[]          @relation("RecommendedTicketEstablishment")
+  selectedTickets    Ticket[]          @relation("SelectedTicketEstablishment")
+  checkedInTickets   Ticket[]          @relation("AgencyCheckedInEstablishment")
 
   @@index([workspaceId])
   @@index([workspaceId, isPublic])

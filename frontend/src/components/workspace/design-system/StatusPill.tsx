@@ -38,77 +38,91 @@ export const StatusPill: React.FC<StatusPillProps> = ({
 }) => {
   const config = {
     ONLINE: {
-      bg: 'bg-white text-[#0D1B3D] border-[#E5E4DF]',
-      dot: 'bg-[#22C55E]',
+      text: 'text-[#0D1B3D]',
+      dot: 'bg-[#16A34A]',
       defaultLabel: 'En ligne',
+      urgent: false,
     },
     BUSY: {
-      bg: 'bg-[#F4F3EF] text-slate-700 border-[#E5E4DF]',
+      text: 'text-slate-700',
       dot: 'bg-amber-500',
       defaultLabel: 'Occupé',
+      urgent: false,
     },
     AWAY: {
-      bg: 'bg-[#F4F3EF] text-slate-600 border-[#E5E4DF]',
+      text: 'text-slate-500',
       dot: 'bg-slate-400',
       defaultLabel: 'Absent',
+      urgent: false,
     },
     OFFLINE: {
-      bg: 'bg-[#F4F3EF] text-slate-500 border-[#E5E4DF]',
+      text: 'text-slate-500',
       dot: 'bg-slate-300',
       defaultLabel: 'Hors ligne',
+      urgent: false,
     },
     ASSIGNED: {
-      bg: 'bg-[#F4F3EF] text-[#0D1B3D] border-[#E5E4DF]',
+      text: 'text-[#0D1B3D]',
       dot: 'bg-[#0D1B3D]',
       defaultLabel: 'Assigné',
+      urgent: false,
     },
     RESOLVED: {
-      bg: 'bg-white text-[#15803D] border-[#E5E4DF]',
-      dot: 'bg-[#22C55E]',
+      text: 'text-slate-700',
+      dot: 'bg-[#16A34A]',
       defaultLabel: 'Résolu',
+      urgent: false,
     },
     CLOSED: {
-      bg: 'bg-[#F4F3EF] text-slate-500 border-[#E5E4DF]',
+      text: 'text-slate-500',
       dot: 'bg-slate-400',
       defaultLabel: 'Clôturé',
+      urgent: false,
     },
     WAITING_CUSTOMER: {
-      bg: 'bg-amber-50/70 text-amber-900 border-amber-200/80',
+      text: 'text-amber-800',
       dot: 'bg-amber-500',
       defaultLabel: 'Attente client',
+      urgent: false,
     },
     WAITING_AGENT: {
-      bg: 'bg-amber-50/70 text-amber-900 border-amber-200/80',
+      text: 'text-amber-800',
       dot: 'bg-amber-500',
       defaultLabel: 'À assigner',
+      urgent: false,
     },
     IN_PROGRESS: {
-      bg: 'bg-white text-[#0D1B3D] border-[#E5E4DF]',
-      dot: 'bg-[#22C55E]',
+      text: 'text-[#0D1B3D]',
+      dot: 'bg-[#0D1B3D]',
       defaultLabel: 'En cours',
+      urgent: false,
     },
     OPEN: {
-      bg: 'bg-white text-[#0D1B3D] border-[#E5E4DF]',
+      text: 'text-[#0D1B3D]',
       dot: 'bg-[#0D1B3D]',
       defaultLabel: 'Ouvert',
+      urgent: false,
     },
     URGENT: {
-      bg: 'bg-rose-50/80 text-rose-800 border-rose-200',
+      text: 'text-rose-700 font-semibold',
       dot: 'bg-rose-600',
       defaultLabel: 'Urgent',
+      urgent: true,
     },
   }[status as string] || {
-    bg: 'bg-white text-slate-700 border-[#E5E4DF]',
+    text: 'text-slate-600',
     dot: 'bg-slate-400',
     defaultLabel: status,
+    urgent: false,
   };
 
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 font-medium border shrink-0',
-        size === 'sm' ? 'px-2 py-0.5 rounded-md text-[11px]' : 'px-2.5 py-1 rounded-md text-xs',
-        config.bg,
+        'inline-flex items-center gap-1.5 font-medium shrink-0 whitespace-nowrap',
+        size === 'sm' ? 'text-[11.5px]' : 'text-xs',
+        config.urgent && 'px-1.5 py-0.5 rounded bg-rose-50/90',
+        config.text,
         className
       )}
     >

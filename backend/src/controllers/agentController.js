@@ -1,10 +1,25 @@
 import * as agentService from "../services/agentService.js";
+import * as ticketLifecycleService from "../services/ticketLifecycleService.js";
+import * as aiSupervisionService from "../services/aiSupervisionService.js";
 import { getWorkspaceAgents } from "../services/workspaceService.js";
 import { ensureWorkspaceAgentSeed } from "../services/agentSeedService.js";
 import { sendSuccess, sendError } from "../utils/response.js";
 import { prisma } from "../lib/prisma.js";
 import { streamPulseEvents } from "../services/pulseEventService.js";
 import { resolveChatAttachmentFile } from "../utils/chatAttachments.js";
+import { env } from "../config/env.js";
+import { getRagDb } from "../config/mongoRag.js";
+import { visionRepository } from "../rag/vision/visionRepository.js";
+import { enqueueConversationAttachmentsAnalysis } from "../rag/vision/visionAnalysisService.js";
+import { resolveConversationAutonomyPolicy } from "../rag/copilot/autonomyPolicy.js";
+import { getWorkspaceAiAutomationConfig } from "../services/aiAutomationConfigService.js";
+import { copilotRepository } from "../rag/copilot/copilotRepository.js";
+import {
+  enqueueConversationCopilotJob,
+  reformulateCopilotProposal,
+  runConversationCopilotAnalysis,
+  trackCopilotProposalEvent,
+} from "../rag/copilot/copilotService.js";
 import {
   recordHeartbeat,
   leavePresence,
@@ -122,6 +137,26 @@ export async function updateTicket(req, res, next) {
   }
 }
 
+export async function resendTicketEmail(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { ticketId } = req.params;
+    const result = await agentService.resendTicketCustomerEmail(
+      workspaceId,
+      ticketId,
+      userId,
+      userRole,
+      req.body || {}
+    );
+    return sendSuccess(res, result, "E-mail de suivi et QR code envoyés au client.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
 export async function shareTicket(req, res, next) {
   try {
     const { workspaceId, userId, userRole } = getContext(req);
@@ -151,7 +186,7 @@ export async function reassignTicket(req, res, next) {
   try {
     const { workspaceId, userId, userRole } = getContext(req);
     const { ticketId } = req.params;
-    const { newAgentId, reason } = req.body;
+    const { newAgentId, reason, handoffSummary } = req.body;
 
     if (!newAgentId) {
       return sendError(res, "L'identifiant du nouvel agent est obligatoire.", 400);
@@ -160,6 +195,7 @@ export async function reassignTicket(req, res, next) {
     const updated = await agentService.reassignTicket(workspaceId, ticketId, userId, userRole, {
       newAgentId,
       reason,
+      handoffSummary,
     });
 
     return sendSuccess(res, { ticket: updated }, "Ticket réaffecté avec succès.");
@@ -167,6 +203,113 @@ export async function reassignTicket(req, res, next) {
     if (error.status) {
       return sendError(res, error.message, error.status);
     }
+    next(error);
+  }
+}
+
+export async function revokeTicketShare(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { ticketId, agentId } = req.params;
+    const result = await agentService.revokeTicketShare(workspaceId, ticketId, userId, userRole, agentId);
+    return sendSuccess(res, result, "Partage révoqué avec succès.");
+  } catch (error) {
+    if (error.status) return sendError(res, error.message, error.status);
+    next(error);
+  }
+}
+
+export async function lookupReceptionTicket(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const q = req.query?.q || req.query?.ref || "";
+    const ticket = await ticketLifecycleService.lookupReceptionTicket(workspaceId, userId, userRole, q);
+    return sendSuccess(res, { ticket });
+  } catch (error) {
+    if (error.status) return sendError(res, error.message, error.status);
+    next(error);
+  }
+}
+
+export async function checkInReceptionTicket(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { ticketId } = req.params;
+    const { establishmentId, orientationNote, orientToAgentId } = req.body || {};
+    const ticket = await ticketLifecycleService.checkInTicketAtAgency(
+      workspaceId,
+      ticketId,
+      userId,
+      userRole,
+      { establishmentId, orientationNote, orientToAgentId }
+    );
+    return sendSuccess(res, { ticket }, "Arrivée en agence enregistrée avec succès.");
+  } catch (error) {
+    if (error.status) return sendError(res, error.message, error.status);
+    next(error);
+  }
+}
+
+export async function listReceptionVisits(req, res, next) {
+  try {
+    const { workspaceId } = getContext(req);
+    const establishmentId = req.query?.establishmentId || null;
+    const visits = await ticketLifecycleService.listReceptionVisits(workspaceId, { establishmentId });
+    return sendSuccess(res, { visits });
+  } catch (error) {
+    if (error.status) return sendError(res, error.message, error.status);
+    next(error);
+  }
+}
+
+export async function getWorkspaceTicketConfig(req, res, next) {
+  try {
+    const { workspaceId } = getContext(req);
+    const config = await ticketLifecycleService.getWorkspaceTicketConfig(workspaceId);
+    return sendSuccess(res, { config });
+  } catch (error) {
+    if (error.status) return sendError(res, error.message, error.status);
+    next(error);
+  }
+}
+
+export async function updateWorkspaceTicketConfig(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const config = await ticketLifecycleService.updateWorkspaceTicketConfig(
+      workspaceId,
+      userId,
+      userRole,
+      req.body || {}
+    );
+    return sendSuccess(res, { config }, "Configuration des tickets mise à jour.");
+  } catch (error) {
+    if (error.status) return sendError(res, error.message, error.status);
+    next(error);
+  }
+}
+
+export async function attachMessageToTicket(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { ticketId } = req.params;
+    const { messageId, isPublic = true, note = null } = req.body || {};
+    const result = await ticketLifecycleService.attachConversationMessageToTicket(
+      workspaceId,
+      ticketId,
+      userId,
+      userRole,
+      { messageId, isPublic, note }
+    );
+    return sendSuccess(
+      res,
+      result,
+      result.alreadyAttached
+        ? "Ce message est déjà rattaché au dossier."
+        : "Information rattachée au dossier avec succès."
+    );
+  } catch (error) {
+    if (error.status) return sendError(res, error.message, error.status);
     next(error);
   }
 }
@@ -217,6 +360,125 @@ export async function updateConversationStatus(req, res, next) {
   } catch (error) {
     if (error.status) {
       return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+export async function toggleConversationAiPause(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    const { paused } = req.body || {};
+    if (typeof paused !== "boolean") {
+      return sendError(res, "Le paramètre 'paused' (booléen) est obligatoire.", 400);
+    }
+    const updated = await agentService.toggleConversationAiPause(
+      workspaceId,
+      conversationId,
+      userId,
+      userRole,
+      { paused }
+    );
+    return sendSuccess(
+      res,
+      { conversation: updated },
+      paused ? "Assistant mis en pause sur cette conversation." : "Assistant réactivé sur cette conversation."
+    );
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+export async function takeOverConversation(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    const { reason = null } = req.body || {};
+    const result = await aiSupervisionService.takeOverConversationFromAi({
+      workspaceId,
+      conversationId,
+      userId,
+      userRole,
+      mode: "MANUAL_TAKEOVER",
+      reason: typeof reason === "string" ? reason.trim().slice(0, 240) : null,
+    });
+    return sendSuccess(res, result, "Conversation prise en charge avec succès.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status, error.code || undefined);
+    }
+    next(error);
+  }
+}
+
+export async function acceptConversationHandoff(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    const result = await aiSupervisionService.takeOverConversationFromAi({
+      workspaceId,
+      conversationId,
+      userId,
+      userRole,
+      mode: "ACCEPT_PROPOSAL",
+    });
+    return sendSuccess(res, result, "Reprise de la conversation confirmée.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status, error.code || undefined);
+    }
+    next(error);
+  }
+}
+
+export async function declineConversationHandoff(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    const { reason = null } = req.body || {};
+    const result = await aiSupervisionService.declineHandoffProposal({
+      workspaceId,
+      conversationId,
+      userId,
+      userRole,
+      reason: typeof reason === "string" ? reason.trim().slice(0, 240) : null,
+    });
+    return sendSuccess(res, result, "Proposition déclinée ; recherche d'un autre conseiller lancée.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status, error.code || undefined);
+    }
+    next(error);
+  }
+}
+
+export async function proposeConversationHandoff(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    if (!["OWNER", "ADMIN", "MANAGER"].includes(userRole)) {
+      return sendError(res, "Seuls les superviseurs peuvent relancer une proposition d'affectation IA.", 403);
+    }
+    const { targetRole = null, reasonLabel = null } = req.body || {};
+    const result = await aiSupervisionService.proposeHandoffToCandidate({
+      workspaceId,
+      conversationId,
+      targetRole: targetRole || null,
+      reasonCode: "SUPERVISOR_HANDOFF_TRIGGERED",
+      reasonLabel:
+        typeof reasonLabel === "string" && reasonLabel.trim()
+          ? reasonLabel.trim().slice(0, 240)
+          : "Relais conseiller demandé par la supervision.",
+      source: "SUPERVISOR_MANUAL",
+    });
+    return sendSuccess(res, result, "Recherche de candidat exécutée.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status, error.code || undefined);
     }
     next(error);
   }
@@ -353,6 +615,16 @@ export async function receiveCustomerMessage(req, res, next) {
       userId,
       userRole
     );
+
+    // Non-blocking Copilot hook (0ms no-op when RAG_ENABLED=false & VISION_ENABLED=false)
+    enqueueConversationCopilotJob({
+      workspaceId,
+      conversationId,
+      messageId: message.id,
+      customerMessage: content,
+      attachments: [],
+    }).catch(() => {});
+
     return sendSuccess(res, { message }, "Message client reçu et consigné avec succès.", 201);
   } catch (error) {
     if (error.status) {
@@ -399,6 +671,288 @@ export async function getConversationAttachment(req, res, next) {
       `${fileInfo.isImage ? "inline" : "attachment"}; filename="${fileInfo.fileName}"`
     );
     return res.sendFile(fileInfo.fullPath);
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+/**
+ * Lists background Vision & OCR attachment analyses for an authorized conversation.
+ * Strictly isolated to server-verified `workspaceId` and agent conversation permissions.
+ */
+export async function getConversationAttachmentAnalyses(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    await agentService.getConversationDetails(workspaceId, conversationId, userId, userRole);
+
+    if (!env.RAG_ENABLED && !env.VISION_ENABLED) {
+      return sendSuccess(res, {
+        visionEnabled: env.VISION_ENABLED,
+        ragEnabled: env.RAG_ENABLED,
+        analyses: [],
+      });
+    }
+
+    let analyses = [];
+    try {
+      const db = await getRagDb({ bypassFeatureFlag: env.VISION_ENABLED });
+      analyses = await visionRepository.listByConversation(db, workspaceId, conversationId);
+    } catch {
+      analyses = [];
+    }
+
+    return sendSuccess(res, {
+      visionEnabled: env.VISION_ENABLED,
+      ragEnabled: env.RAG_ENABLED,
+      analyses,
+    });
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+/**
+ * Triggers asynchronous Vision & OCR analysis on an authorized conversation attachment.
+ * Never publishes any customer message. Respects VISION_ENABLED feature flag.
+ */
+export async function triggerConversationAttachmentAnalysis(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId, fileName } = req.params;
+    await agentService.getConversationDetails(workspaceId, conversationId, userId, userRole);
+
+    if (!env.VISION_ENABLED) {
+      return sendError(res, "Le module Vision & OCR est désactivé (VISION_ENABLED=false).", 503);
+    }
+
+    const fileInfo = await resolveChatAttachmentFile(conversationId, fileName);
+    if (!fileInfo) {
+      return sendError(res, "Pièce jointe introuvable.", 404);
+    }
+
+    const question = typeof req.body?.question === "string" ? req.body.question.trim().slice(0, 600) : "";
+    const attachmentId = fileInfo.fileName.replace(/\.[^.]+$/, "");
+
+    const queued = await enqueueConversationAttachmentsAnalysis({
+      workspaceId,
+      conversationId,
+      customerMessage: question,
+      attachments: [
+        {
+          id: attachmentId,
+          name: fileInfo.fileName,
+          fileName: fileInfo.fileName,
+          type: fileInfo.mimeType,
+        },
+      ],
+    });
+
+    return res.status(202).json({
+      success: true,
+      ...queued,
+    });
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+/**
+ * Returns the latest Copilot IA insight & analyzed Vision attachments for an authorized conversation.
+ * Strictly enforces existing conversation access rules via `agentService.getConversationDetails`.
+ */
+export async function getConversationCopilotState(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    const convForProposal = await agentService.getConversationDetails(workspaceId, conversationId, userId, userRole, {
+      limit: 15,
+    });
+
+    const wsAiConfig = await getWorkspaceAiAutomationConfig(workspaceId).catch(() => null);
+    const autonomy = resolveConversationAutonomyPolicy(wsAiConfig?.autonomyMode);
+    let latestInsight = null;
+    let attachmentAnalyses = [];
+    let storageAvailable = true;
+
+    if (env.RAG_ENABLED || env.VISION_ENABLED) {
+      try {
+        const db = await getRagDb({ bypassFeatureFlag: true });
+        [latestInsight, attachmentAnalyses] = await Promise.all([
+          copilotRepository.findLatestByConversation(db, workspaceId, conversationId),
+          visionRepository.listByConversation(db, workspaceId, conversationId, 20),
+        ]);
+      } catch {
+        storageAvailable = false;
+      }
+    }
+
+    const publicConvMsgs = (convForProposal?.messages || []).filter((m) => !m.isInternalNote);
+    const lastCustomerMsg = [...publicConvMsgs].reverse().find((m) => m.senderType === "CUSTOMER");
+    const ticketProposal = await ticketLifecycleService
+      .analyzeConversationForTicketProposal({
+        workspaceId,
+        conversationId,
+        customerMessage: lastCustomerMsg?.content || "",
+        latestMessageId: lastCustomerMsg?.id || null,
+        recentMessages: publicConvMsgs,
+      })
+      .catch(() => null);
+
+    return sendSuccess(res, {
+      ragEnabled: env.RAG_ENABLED,
+      visionEnabled: env.VISION_ENABLED,
+      storageAvailable,
+      autonomy,
+      autonomyMode: autonomy.effectiveMode,
+      latestInsight,
+      attachmentAnalyses,
+      ticketProposal,
+    });
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+/**
+ * Triggers Copilot analysis on the latest customer message of an authorized conversation.
+ * Respects READ_ONLY share limits and NEVER publishes any message to the customer.
+ */
+export async function triggerConversationCopilotAnalysis(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId } = req.params;
+    const conv = await agentService.getConversationDetails(workspaceId, conversationId, userId, userRole, {
+      limit: 30,
+    });
+
+    if (conv?.myAccessLevel === "READ_ONLY") {
+      return sendError(res, "Accès en lecture seule : analyse Copilote non autorisée.", 403);
+    }
+
+    if (!env.RAG_ENABLED && !env.VISION_ENABLED) {
+      return sendError(
+        res,
+        "Le Copilote IA est actuellement en veille sur cet environnement.",
+        503
+      );
+    }
+
+    const publicMessages = (conv?.messages || []).filter((m) => !m.isInternalNote);
+    const customerMessages = publicMessages.filter((m) => m.senderType === "CUSTOMER");
+    const latestCustomerMsg = customerMessages[customerMessages.length - 1];
+    if (!latestCustomerMsg) {
+      return sendError(res, "Aucun message client à analyser dans cette conversation.", 400);
+    }
+
+    const recentMessages = publicMessages.slice(-6).map((m) => ({
+      senderType: m.senderType,
+      content: m.content || "",
+    }));
+
+    const forceRefresh = Boolean(req.body?.forceRefresh);
+    const insight = await runConversationCopilotAnalysis({
+      workspaceId,
+      conversationId,
+      messageId: latestCustomerMsg.id,
+      customerMessage: latestCustomerMsg.content || "",
+      conversationCategory: conv.category || null,
+      attachments: Array.isArray(latestCustomerMsg.attachments) ? latestCustomerMsg.attachments : [],
+      recentMessages,
+      forceRefresh,
+    });
+
+    return sendSuccess(res, { insight }, "Analyse Copilote mise à jour.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+/**
+ * Reformulates an existing Copilot proposal in a grounded way (concise | empathetic | detailed).
+ * Never publishes a message to the conversation.
+ */
+export async function reformulateConversationCopilotProposal(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId, insightId } = req.params;
+    const conv = await agentService.getConversationDetails(workspaceId, conversationId, userId, userRole, {
+      limit: 1,
+    });
+
+    if (conv?.myAccessLevel === "READ_ONLY") {
+      return sendError(res, "Accès en lecture seule : reformulation non autorisée.", 403);
+    }
+
+    if (!env.RAG_ENABLED) {
+      return sendError(res, "La reformulation IA nécessite RAG_ENABLED=true.", 503);
+    }
+
+    const tone = typeof req.body?.tone === "string" ? req.body.tone : "concise";
+    const result = await reformulateCopilotProposal({
+      workspaceId,
+      conversationId,
+      insightId,
+      tone,
+      userId,
+    });
+
+    return sendSuccess(res, result, "Proposition reformulée.");
+  } catch (error) {
+    if (error.status) {
+      return sendError(res, error.message, error.status);
+    }
+    next(error);
+  }
+}
+
+/**
+ * Tracks explicit agent interaction with a Copilot proposal (EDITED | USED | SENT).
+ * Separates proposal generation from human modification and actual manual send.
+ */
+export async function trackConversationCopilotProposal(req, res, next) {
+  try {
+    const { workspaceId, userId, userRole } = getContext(req);
+    const { conversationId, insightId } = req.params;
+    const conv = await agentService.getConversationDetails(workspaceId, conversationId, userId, userRole, {
+      limit: 1,
+    });
+
+    if (conv?.myAccessLevel === "READ_ONLY") {
+      return sendError(res, "Accès en lecture seule.", 403);
+    }
+
+    const eventType = String(req.body?.eventType || "").toUpperCase();
+    if (!["EDITED", "USED", "SENT"].includes(eventType)) {
+      return sendError(res, "eventType invalide (EDITED, USED ou SENT attendu).", 400);
+    }
+
+    const result = await trackCopilotProposalEvent({
+      workspaceId,
+      conversationId,
+      insightId,
+      eventType,
+      edited: Boolean(req.body?.edited),
+      sentMessageId: req.body?.sentMessageId || null,
+      userId,
+    });
+
+    return sendSuccess(res, result);
   } catch (error) {
     if (error.status) {
       return sendError(res, error.message, error.status);
@@ -487,9 +1041,10 @@ export async function getWorkspaceBadges(req, res, next) {
 export async function getNotifications(req, res, next) {
   try {
     const { workspaceId, userId } = getContext(req);
-    const { unreadOnly, limit, beforeCreatedAt, sinceCreatedAt } = req.query || {};
+    const { unreadOnly, category, limit, beforeCreatedAt, sinceCreatedAt } = req.query || {};
     const result = await listUserNotifications(workspaceId, userId, {
       unreadOnly: unreadOnly === "true" || unreadOnly === "1",
+      category: category || null,
       limit,
       beforeCreatedAt: beforeCreatedAt || null,
       sinceCreatedAt: sinceCreatedAt || null,

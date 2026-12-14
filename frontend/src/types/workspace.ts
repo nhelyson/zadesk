@@ -282,7 +282,29 @@ export interface AgentTicket {
   description: string;
   category: string;
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
-  status: 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
+  status: 'PENDING_ASSIGNMENT' | 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
+  clientStatusLabel?: string;
+  handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID' | string;
+  sourceOrigin?: 'MANUAL' | 'AI_PROPOSED' | 'CONVERSATION' | string;
+  trackingPath?: string | null;
+  qrPayload?: string | null;
+  agencyArrivedAt?: string | null;
+  agencyArrivedBy?: { id: string; firstName?: string | null; lastName?: string | null } | null;
+  recommendedEstablishmentId?: string | null;
+  selectedEstablishmentId?: string | null;
+  recommendedEstablishment?: { id: string; name: string; city?: string; address?: string; phone?: string | null; openingHours?: string | null } | null;
+  selectedEstablishment?: { id: string; name: string; city?: string; address?: string; phone?: string | null; openingHours?: string | null } | null;
+  agencyEstablishment?: { id: string; name: string; city?: string; address?: string } | null;
+  resolutionSummary?: string | null;
+  resolutionConfirmedAt?: string | null;
+  autoCloseAt?: string | null;
+  reopenCount?: number;
+  satisfaction?: {
+    score: number;
+    tags?: string[];
+    comment?: string | null;
+    submittedAt?: string | null;
+  } | null;
   customerName: string;
   customerPhone?: string;
   customerEmail?: string;
@@ -314,6 +336,7 @@ export interface AgentTicket {
   myAccessLevel?: 'READ_ONLY' | 'CONTRIBUTE';
   shares?: Array<{
     id: string;
+    agentId?: string;
     accessLevel: 'READ_ONLY' | 'CONTRIBUTE';
     expiresAt?: string;
     createdAt: string;
@@ -329,6 +352,7 @@ export interface AgentTicket {
       email?: string;
     };
     sharedWithAgent?: {
+      id?: string;
       user?: {
         firstName?: string;
         lastName?: string;
@@ -346,6 +370,7 @@ export interface AgentTicket {
     type?: string;
     action?: string;
     content?: string;
+    isPublic?: boolean;
     details?: any;
     createdAt: string;
     author?: {
@@ -379,12 +404,81 @@ export interface ConversationReplyTo {
   preview: string;
 }
 
+export interface AiStructuredHandoffSummary {
+  initialReason: string;
+  customerProblem: string;
+  questionsAsked: string[];
+  answersObtained: string[];
+  companyAndRagFacts: string[];
+  attachmentFindings: Array<{
+    fileName: string;
+    documentType: string;
+    summary: string;
+    isPaymentDocument: boolean;
+    requiresHuman: boolean;
+    verificationNote?: string | null;
+  }>;
+  missingInfo: string[];
+  handoffReasonCode?: string | null;
+  handoffReason: string;
+  recommendedAction: string;
+  confirmedFacts: string[];
+  customerStatements: string[];
+  aiHypotheses: string[];
+}
+
+export type AiSupervisionStatus =
+  | 'AI_ACTIVE'
+  | 'HANDOFF_PROPOSED'
+  | 'WAITING_ASSIGNMENT'
+  | 'HUMAN_ASSIGNED'
+  | 'AI_PAUSED'
+  | 'RESOLVED';
+
+export interface AiSupervisionSnapshot {
+  state: AiSupervisionStatus;
+  aiActive: boolean;
+  aiPaused: boolean;
+  aiPausedReason?: string | null;
+  aiAutoReplyCount: number;
+  needsHumanIntervention: boolean;
+  waitingAssignment: boolean;
+  proposedAgent?: {
+    id: string;
+    name: string;
+    proposedAt?: string | null;
+    expiresAt?: string | null;
+    targetRole?: string | null;
+    reasonCode?: string | null;
+    reasonLabel?: string | null;
+    proposalId?: string | null;
+  } | null;
+  isProposedToMe: boolean;
+  canTakeOver: boolean;
+  canAcceptOrDeclineProposal: boolean;
+  canSuspendAi: boolean;
+  handoffReasonCode?: string | null;
+  handoffReasonLabel?: string | null;
+  handoffSummaryPreview?: string | null;
+  structuredSummary?: AiStructuredHandoffSummary | null;
+  internalNoteMessageId?: string | null;
+  declinedAgentCount?: number;
+  aiStartedAt?: string | null;
+  aiLastReplyAt?: string | null;
+  humanTakeover?: {
+    byUserId: string;
+    byUserName?: string | null;
+    at?: string | null;
+    mode?: string | null;
+  } | null;
+}
+
 export interface AgentConversationItem {
   id: string;
   customerName: string;
   customerPhone?: string;
   customerEmail?: string;
-  status: 'ACTIVE' | 'OPEN' | 'ASSIGNED' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
+  status: 'WAITING_ASSIGNMENT' | 'ACTIVE' | 'OPEN' | 'ASSIGNED' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
   category?: string;
   externalChannel?: string;
   ticketId?: string;
@@ -393,6 +487,18 @@ export interface AgentConversationItem {
     reference: string;
     title: string;
     status: string;
+    priority?: string;
+    handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID' | string;
+    customerEmail?: string | null;
+    resolutionSummary?: string | null;
+    trackingPath?: string | null;
+    satisfaction?: {
+      score: number;
+      tags?: string[];
+      comment?: string | null;
+      submittedAt?: string | null;
+    } | null;
+    assignedAgentId?: string | null;
   } | null;
   tickets?: Array<{
     id: string;
@@ -400,6 +506,16 @@ export interface AgentConversationItem {
     title: string;
     status: string;
     priority?: string;
+    handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID' | string;
+    customerEmail?: string | null;
+    resolutionSummary?: string | null;
+    trackingPath?: string | null;
+    satisfaction?: {
+      score: number;
+      tags?: string[];
+      comment?: string | null;
+      submittedAt?: string | null;
+    } | null;
     assignedAgentId?: string | null;
   }>;
   assignedAgentId?: string | null;
@@ -458,6 +574,11 @@ export interface AgentConversationItem {
   };
   isShared?: boolean;
   myAccessLevel?: 'READ_ONLY' | 'CONTRIBUTE';
+  aiPaused?: boolean;
+  aiPausedReason?: string | null;
+  aiAutoReplyCount?: number;
+  aiDiagnosticSent?: boolean;
+  aiSupervision?: AiSupervisionSnapshot | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -593,4 +714,162 @@ export interface WorkspaceUsageSummary {
   };
   computedAt: string;
 }
+
+export type CopilotDecisionStatus =
+  | 'ANSWERED'
+  | 'NEEDS_CLARIFICATION'
+  | 'HUMAN_HANDOFF'
+  | 'UNAVAILABLE';
+
+export interface CopilotSourceReference {
+  citationId?: string;
+  sourceId: string;
+  title: string;
+  version?: number;
+  pageNumber?: number | null;
+  section?: string | null;
+  excerpt?: string;
+}
+
+export interface CopilotExtractedField {
+  key: string;
+  label: string;
+  value: string | number | boolean | null;
+  page?: number | null;
+  readability: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNREADABLE';
+  uncertainty?: string | null;
+}
+
+export interface CopilotVisionSummary {
+  attachmentId?: string | null;
+  fileName: string;
+  mimeType?: string | null;
+  extractionStrategy?: string | null;
+  documentType: string;
+  summary: string;
+  readabilityOverall: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNREADABLE';
+  extractedFields: CopilotExtractedField[];
+  uncertainties: string[];
+  warnings: string[];
+  requiresHuman: boolean;
+  isPaymentDocument: boolean;
+  paymentVerificationNote?: string | null;
+  pagesProcessed?: number;
+}
+
+export interface CopilotInsight {
+  insightId: string;
+  workspaceId: string;
+  conversationId: string;
+  messageId: string;
+  status: 'PENDING' | 'PROCESSING' | 'READY' | 'FAILED';
+  autonomy: {
+    autonomyMode: 'COPILOT' | 'CONTROLLED_AUTOMATION' | 'ADVANCED_AUTONOMY';
+    canAutoSend: boolean;
+    executionAction: string;
+    humanInterventionLevel: 'OPTIONAL' | 'RECOMMENDED' | 'REQUIRED';
+  };
+  demandSummary: {
+    intentCode: string;
+    intentLabel: string;
+    topic: string;
+    keyPoints: string[];
+    hasAnalyzedAttachments: boolean;
+    missingInfo: string[];
+    humanInterventionLevel: 'OPTIONAL' | 'RECOMMENDED' | 'REQUIRED';
+  };
+  decision: {
+    status: CopilotDecisionStatus;
+    requiresHuman: boolean;
+    reason: string;
+    reasonCode?: string;
+    escalation?: {
+      triggered: boolean;
+      ruleKey: string;
+      targetRole: 'AGENT' | 'MANAGER' | 'ADMIN';
+      reason: string;
+      autoReassignAllowed: false;
+    } | null;
+  };
+  proposal: {
+    available: boolean;
+    kind: 'REPLY_DRAFT' | 'CLARIFICATION' | 'GENERAL_DRAFT' | 'HOLDING_DRAFT' | null;
+    isGroundedInDocs?: boolean;
+    originalText: string | null;
+    currentText: string | null;
+    clarificationQuestion?: string | null;
+    editedByAgent: boolean;
+    usedByAgent: boolean;
+    sentMessageId?: string | null;
+    reformulationsCount: number;
+    autoSent: boolean;
+  };
+  sources: CopilotSourceReference[];
+  visionAttachments: CopilotVisionSummary[];
+  warnings?: string[];
+  trace?: {
+    analyzedAt?: string;
+    proposalGeneratedAt?: string | null;
+    editedAt?: string | null;
+    usedAt?: string | null;
+    sentAt?: string | null;
+  };
+}
+
+export interface ConversationCopilotState {
+  ragEnabled: boolean;
+  visionEnabled: boolean;
+  storageAvailable: boolean;
+  autonomy: {
+    effectiveMode: 'COPILOT' | 'CONTROLLED_AUTOMATION' | 'ADVANCED_AUTONOMY';
+    allowAutoSend: boolean;
+    executionPolicy: string;
+  };
+  autonomyMode?: 'COPILOT' | 'CONTROLLED_AUTOMATION' | 'ADVANCED_AUTONOMY';
+  latestInsight: CopilotInsight | null;
+  ticketProposal?: {
+    action: 'NONE' | 'PROPOSE_NEW' | 'REUSE_EXISTING';
+    requiresHumanValidation?: boolean;
+    reason: string;
+    existingTicket?: {
+      id: string;
+      reference: string;
+      title: string;
+      category?: string | null;
+      priority: string;
+      status: string;
+      clientStatusLabel?: string;
+    } | null;
+    suggestedAttachment?: {
+      ticketId: string;
+      ticketReference: string;
+      ticketTitle: string;
+      messageId: string;
+      messageContent: string;
+      alreadyAttached?: boolean;
+    } | null;
+    draft?: {
+      title: string;
+      description: string;
+      category: string;
+      priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+      handlingMode: 'REMOTE' | 'IN_AGENCY' | 'HYBRID';
+      sourceOrigin: 'AI_PROPOSED';
+      collectedInfo: string[];
+      missingInfo: string[];
+      suggestedClarificationQuestion?: string | null;
+    } | null;
+  } | null;
+  attachmentAnalyses: Array<{
+    attachmentId?: string;
+    fileName?: string;
+    originalName?: string;
+    status?: string;
+    result?: {
+      analysis?: any;
+      file?: any;
+    };
+  }>;
+}
+
 

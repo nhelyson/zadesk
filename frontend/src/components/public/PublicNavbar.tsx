@@ -91,7 +91,7 @@ export function PublicNavbar() {
               href="/app"
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-full bg-[#0D1B3D] hover:bg-[#182C5E] text-white transition-all shadow-sm active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] focus-visible:ring-offset-2"
             >
-              <Building2 className="w-3.5 h-3.5 text-emerald-400" />
+              <Building2 className="w-3.5 h-3.5 text-white/80" />
               <span>Espace entreprise</span>
             </Link>
           </div>
@@ -102,7 +102,7 @@ export function PublicNavbar() {
               href="/app"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-full bg-slate-100 text-slate-800 border border-slate-200 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
             >
-              <Building2 className="w-3.5 h-3.5 text-emerald-600" />
+              <Building2 className="w-3.5 h-3.5 text-[#0D1B3D]" />
               <span>Espace pro</span>
             </Link>
 
@@ -135,7 +135,7 @@ export function PublicNavbar() {
                   onClick={() => setMobileOpen(false)}
                   className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
                     isActive
-                      ? "text-emerald-900 bg-emerald-50 font-semibold"
+                      ? "text-[#0D1B3D] bg-slate-100 font-semibold"
                       : "text-slate-800 hover:bg-slate-50"
                   }`}
                 >
@@ -152,7 +152,7 @@ export function PublicNavbar() {
               onClick={() => setMobileOpen(false)}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 text-xs sm:text-sm font-semibold rounded-xl bg-[#0D1B3D] hover:bg-[#182C5E] text-white shadow-sm transition-all"
             >
-              <Building2 className="w-4 h-4 text-emerald-400" />
+              <Building2 className="w-4 h-4 text-white/80" />
               <span>Accéder à l&apos;Espace Entreprise</span>
               <ArrowRight className="w-4 h-4" />
             </Link>

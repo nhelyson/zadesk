@@ -45,9 +45,17 @@ export const PERMISSIONS = {
   // Control Center & Team Activity Supervision
   VIEW_TEAM_ACTIVITY: "team_activity:view",
   DELEGATE_TEAM_ACTIVITY: "team_activity:delegate",
+
+  // AI Conversation Supervision & Human Takeover
+  AI_CONVERSATIONS_VIEW: "ai_conversations:view",
+  AI_CONVERSATIONS_TAKEOVER: "ai_conversations:takeover",
 };
 
 export const DELEGABLE_PERMISSIONS = [PERMISSIONS.VIEW_TEAM_ACTIVITY];
+export const AI_SUPERVISION_DELEGABLE_PERMISSIONS = [
+  PERMISSIONS.AI_CONVERSATIONS_VIEW,
+  PERMISSIONS.AI_CONVERSATIONS_TAKEOVER,
+];
 export const DELEGATION_ELIGIBLE_ROLES = [ROLES.ADMIN, ROLES.MANAGER];
 
 /**
@@ -81,6 +89,8 @@ export const ROLE_PERMISSIONS = {
     PERMISSIONS.PROFILE_VIEW_SELF,
     PERMISSIONS.PROFILE_UPDATE_SELF,
     PERMISSIONS.REPORTS_VIEW,
+    PERMISSIONS.AI_CONVERSATIONS_VIEW,
+    PERMISSIONS.AI_CONVERSATIONS_TAKEOVER,
   ],
   [ROLES.AGENT]: [
     PERMISSIONS.TICKETS_VIEW_ASSIGNED,
@@ -124,6 +134,12 @@ export function hasWorkspacePermission(membership, permission) {
   if (
     DELEGABLE_PERMISSIONS.includes(permission) &&
     DELEGATION_ELIGIBLE_ROLES.includes(membership.role) &&
+    Array.isArray(membership.delegatedPermissions)
+  ) {
+    return membership.delegatedPermissions.includes(permission);
+  }
+  if (
+    AI_SUPERVISION_DELEGABLE_PERMISSIONS.includes(permission) &&
     Array.isArray(membership.delegatedPermissions)
   ) {
     return membership.delegatedPermissions.includes(permission);

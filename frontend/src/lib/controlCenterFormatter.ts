@@ -244,6 +244,75 @@ export function formatAuditEvent(
       objectLabel = d.customerName ? String(d.customerName) : null;
       break;
 
+    // SUPERVISION IA & COORDINATION AGENTS
+    case 'AI_CONVERSATION_STARTED':
+      actionLabel = 'Prise en charge IA démarrée';
+      sentence = `L'assistant IA a commencé à traiter ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      if (d.category) chips.push(String(d.category));
+      break;
+    case 'AI_CONVERSATION_COMPLETED':
+      actionLabel = 'Traitement IA terminé';
+      sentence = `L'assistant IA a clôturé son traitement sur ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+    case 'AI_HANDOFF_PROPOSED':
+      actionLabel = 'Relais IA proposé';
+      sentence = `L'assistant IA a pressenti ${d.proposedAgentName || 'un conseiller'} pour reprendre ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      if (d.targetRole) chips.push(`Rôle : ${String(d.targetRole)}`);
+      if (d.reasonCode) chips.push(String(d.reasonCode));
+      break;
+    case 'AI_HANDOFF_ACCEPTED':
+      actionLabel = 'Reprise IA acceptée';
+      sentence = `${d.assignedAgentName || who} a accepté la reprise de ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+    case 'AI_HANDOFF_DECLINED':
+      actionLabel = 'Reprise IA déclinée';
+      sentence = `${d.declinedByName || who} a décliné la proposition sur ${convTarget(event)} — nouvelle recherche lancée.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+    case 'AI_HANDOFF_NO_CANDIDATE':
+      actionLabel = 'Relais IA en attente';
+      sentence = `Aucun conseiller disponible pour reprendre ${convTarget(event)} — conversation mise en file d'attente.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      if (d.targetRole) chips.push(`Rôle requis : ${String(d.targetRole)}`);
+      break;
+    case 'AI_HANDOFF_ERROR':
+      actionLabel = 'Incident transfert IA';
+      sentence = `Une erreur technique est survenue lors du transfert IA de ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+    case 'AI_HUMAN_TAKEOVER':
+      actionLabel = 'Reprise manuelle humaine';
+      sentence = `${d.assignedAgentName || who} a pris la main sur ${convTarget(event)} et suspendu l'IA.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+    case 'COPILOT_AUTO_REPLY_SENT':
+      actionLabel = 'Réponse automatique IA';
+      sentence = `L'assistant IA a envoyé une réponse vérifiée sur ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+    case 'COPILOT_AUTO_CLARIFICATION_SENT':
+      actionLabel = 'Clarification IA envoyée';
+      sentence = `L'assistant IA a demandé une précision au client sur ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+    case 'COPILOT_AUTO_ESCALATED_TO_HUMAN':
+      actionLabel = 'Escalade IA vers humain';
+      sentence = `L'assistant IA a demandé une intervention humaine sur ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      if (d.reasonCode) chips.push(String(d.reasonCode));
+      break;
+    case 'COPILOT_AI_PAUSED_TOGGLED':
+      actionLabel = next.aiPaused ? 'IA suspendue' : 'IA réactivée';
+      sentence = next.aiPaused
+        ? `${who} a suspendu le traitement IA sur ${convTarget(event)}.`
+        : `${who} a réactivé le traitement IA sur ${convTarget(event)}.`;
+      objectLabel = d.customerName ? String(d.customerName) : null;
+      break;
+
     // TICKETS
     case 'TICKET_CREATED':
       actionLabel = 'Dossier créé';

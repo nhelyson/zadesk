@@ -169,7 +169,7 @@ export async function getPublicConversationTyping(conversationId) {
       if (activeAgent) {
         return {
           isEnterpriseTyping: true,
-          typingAgentName: activeAgent.agentName || null,
+          typingAgentName: "Un conseiller",
         };
       }
       return { isEnterpriseTyping: false, typingAgentName: null };
@@ -184,7 +184,7 @@ export async function getPublicConversationTyping(conversationId) {
     } else {
       return {
         isEnterpriseTyping: true,
-        typingAgentName: entry.agentName || null,
+        typingAgentName: "Un conseiller",
       };
     }
   }

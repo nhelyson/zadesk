@@ -19,8 +19,20 @@ router.get("/tickets/history", agentController.getTicketHistory);
 router.get("/tickets/:ticketId", agentController.getTicket);
 router.post("/tickets", agentController.createTicket);
 router.patch("/tickets/:ticketId", agentController.updateTicket);
+router.post("/tickets/:ticketId/resend-email", agentController.resendTicketEmail);
 router.post("/tickets/:ticketId/share", agentController.shareTicket);
+router.delete("/tickets/:ticketId/shares/:agentId", agentController.revokeTicketShare);
+router.post("/tickets/:ticketId/attach-message", agentController.attachMessageToTicket);
 router.post("/tickets/:ticketId/reassign", agentController.reassignTicket);
+
+// 2b. Agency Reception Desk (authenticated workspace members, strict workspace isolation)
+router.get("/reception/lookup", agentController.lookupReceptionTicket);
+router.get("/reception/visits", agentController.listReceptionVisits);
+router.post("/reception/:ticketId/check-in", agentController.checkInReceptionTicket);
+
+// 2c. Workspace Ticket Lifecycle Configuration (auto-close delay & agency selection)
+router.get("/ticket-config", agentController.getWorkspaceTicketConfig);
+router.patch("/ticket-config", agentController.updateWorkspaceTicketConfig);
 
 // 3. Conversations (Centralized assignment, sharing, reassignment, assistance & ticket link)
 router.get("/conversations", agentController.getConversations);
@@ -28,6 +40,11 @@ router.post("/conversations", agentController.createConversation);
 router.post("/conversations/rebalance", agentController.rebalanceConversations);
 router.get("/conversations/:conversationId", agentController.getConversation);
 router.patch("/conversations/:conversationId/status", agentController.updateConversationStatus);
+router.patch("/conversations/:conversationId/ai-pause", agentController.toggleConversationAiPause);
+router.post("/conversations/:conversationId/takeover", agentController.takeOverConversation);
+router.post("/conversations/:conversationId/handoff/propose", agentController.proposeConversationHandoff);
+router.post("/conversations/:conversationId/handoff/accept", agentController.acceptConversationHandoff);
+router.post("/conversations/:conversationId/handoff/decline", agentController.declineConversationHandoff);
 router.post("/conversations/:conversationId/ticket", agentController.linkConversationTicket);
 router.post("/conversations/:conversationId/reassign", agentController.reassignConversation);
 router.get("/conversations/:conversationId/assignments", agentController.getConversationAssignments);
@@ -36,6 +53,12 @@ router.post("/conversations/:conversationId/share", agentController.shareConvers
 router.delete("/conversations/:conversationId/share/:agentId", agentController.revokeConversationShare);
 router.post("/conversations/:conversationId/assistance", agentController.requestConversationAssistance);
 router.get("/conversations/:conversationId/attachments/:fileName", agentController.getConversationAttachment);
+router.get("/conversations/:conversationId/attachment-analyses", agentController.getConversationAttachmentAnalyses);
+router.post("/conversations/:conversationId/attachments/:fileName/analyze", agentController.triggerConversationAttachmentAnalysis);
+router.get("/conversations/:conversationId/copilot", agentController.getConversationCopilotState);
+router.post("/conversations/:conversationId/copilot/analyze", agentController.triggerConversationCopilotAnalysis);
+router.post("/conversations/:conversationId/copilot/:insightId/reformulate", agentController.reformulateConversationCopilotProposal);
+router.post("/conversations/:conversationId/copilot/:insightId/track", agentController.trackConversationCopilotProposal);
 router.post("/conversations/:conversationId/messages", agentController.sendConversationMessage);
 router.post("/conversations/:conversationId/typing", agentController.postConversationTyping);
 router.post("/conversations/:conversationId/read", agentController.markConversationRead);

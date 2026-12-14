@@ -23,10 +23,22 @@ import {
   Mail,
   ShieldAlert,
   Calendar,
+  Building2,
+  Copy,
+  Check,
+  Settings2,
+  Send,
+  Trash2,
+  Globe,
+  Lock,
+  RotateCcw,
+  Star,
+  CheckCircle2,
 } from 'lucide-react';
 import { useWorkspace } from '@/components/workspace/WorkspaceContext';
 import { agentApi, workspaceApi } from '@/lib/api';
 import { AgentTicket } from '@/types/workspace';
+import { AgencyReceptionDesk } from '@/components/tickets/AgencyReceptionDesk';
 import {
   ActionModal,
   DetailDrawer,
@@ -81,21 +93,22 @@ const STATUS_TRANSITIONS: Array<{ id: AgentTicket['status']; label: string }> = 
 ];
 
 const BOARD_COLUMNS: Array<{ id: AgentTicket['status']; title: string; dot: string }> = [
-  { id: 'OPEN', title: 'Ouvert', dot: 'bg-[#0D1B3D]' },
-  { id: 'IN_PROGRESS', title: 'En cours', dot: 'bg-[#22C55E]' },
+  { id: 'OPEN', title: 'Ouvert', dot: 'bg-slate-400' },
+  { id: 'IN_PROGRESS', title: 'En cours', dot: 'bg-[#0D1B3D]' },
   { id: 'WAITING_CUSTOMER', title: 'Attente client', dot: 'bg-amber-500' },
-  { id: 'RESOLVED', title: 'Résolu', dot: 'bg-emerald-600' },
+  { id: 'RESOLVED', title: 'Résolu', dot: 'bg-[#16A34A]' },
 ];
 
 function TicketsPageContent() {
   const { currentWorkspace, userRole } = useWorkspace();
   const searchParams = useSearchParams();
 
-  const initialTab = (searchParams.get('tab') as 'my' | 'shared' | 'history') || 'my';
+  const initialTab =
+    (searchParams.get('tab') as 'my' | 'shared' | 'history' | 'reception') || 'my';
   const initialTicketId = searchParams.get('ticketId') || null;
   const initialSearch = searchParams.get('search') || '';
 
-  const [activeTab, setActiveTab] = useState<'my' | 'shared' | 'history'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'my' | 'shared' | 'history' | 'reception'>(initialTab);
   const [viewMode, setViewMode] = useState<'list' | 'board'>('list');
   const [tickets, setTickets] = useState<AgentTicket[]>([]);
   const [loading, setLoading] = useState(true);
@@ -113,7 +126,11 @@ function TicketsPageContent() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isReassignModalOpen, setIsReassignModalOpen] = useState(false);
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
   const [teamAgents, setTeamAgents] = useState<any[]>([]);
+  const [establishments, setEstablishments] = useState<
+    Array<{ id: string; name: string; city?: string | null; address?: string | null }>
+  >([]);
 
   const [createForm, setCreateForm] = useState({
     title: '',
@@ -124,6 +141,8 @@ function TicketsPageContent() {
     customerPhone: '',
     customerEmail: '',
     dueDays: '3',
+    handlingMode: 'REMOTE' as 'REMOTE' | 'IN_AGENCY' | 'HYBRID',
+    recommendedEstablishmentId: '',
   });
   const [submittingCreate, setSubmittingCreate] = useState(false);
 
@@ -137,17 +156,38 @@ function TicketsPageContent() {
   const [reassignForm, setReassignForm] = useState({
     newAgentId: '',
     reason: '',
+    handoffSummary: '',
   });
   const [submittingReassign, setSubmittingReassign] = useState(false);
+
+  const [noteText, setNoteText] = useState('');
+  const [noteIsPublic, setNoteIsPublic] = useState(false);
+  const [submittingNote, setSubmittingNote] = useState(false);
+
+  const [resolutionDraft, setResolutionDraft] = useState('');
+  const [showResolutionBox, setShowResolutionBox] = useState(false);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  const [drawerEmailDraft, setDrawerEmailDraft] = useState('');
+  const [sendingTicketEmail, setSendingTicketEmail] = useState(false);
+  const [savingWorkflow, setSavingWorkflow] = useState(false);
+  const [copiedTrackingLink, setCopiedTrackingLink] = useState(false);
+
+  const [ticketConfig, setTicketConfig] = useState({
+    autoCloseDelayHours: 72,
+    autoCloseReminderHoursBefore: 12,
+    allowCustomerAgencySelection: true,
+  });
+  const [savingConfig, setSavingConfig] = useState(false);
 
   const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
 
   const canReassign = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
+  const canConfigureTickets = ['OWNER', 'ADMIN'].includes(userRole);
 
   const fetchTickets = async () => {
-    if (!currentWorkspace) return;
+    if (!currentWorkspace || activeTab === 'reception') return;
     setLoading(true);
     try {
       if (activeTab === 'my') {
@@ -199,6 +239,22 @@ function TicketsPageContent() {
       .getAgents(currentWorkspace.id)
       .then((res) => setTeamAgents(Array.isArray(res) ? res : []))
       .catch(() => {});
+    workspaceApi
+      .getEstablishments(currentWorkspace.id, { isActive: true })
+      .then((res) => setEstablishments(Array.isArray(res?.establishments) ? res.establishments : []))
+      .catch(() => {});
+    agentApi
+      .getTicketConfig(currentWorkspace.id)
+      .then((cfg) => {
+        if (cfg) {
+          setTicketConfig({
+            autoCloseDelayHours: Number(cfg.autoCloseDelayHours) || 72,
+            autoCloseReminderHoursBefore: Number(cfg.autoCloseReminderHoursBefore) || 12,
+            allowCustomerAgencySelection: cfg.allowCustomerAgencySelection !== false,
+          });
+        }
+      })
+      .catch(() => {});
   }, [currentWorkspace?.id]);
 
   useEffect(() => {
@@ -214,6 +270,7 @@ function TicketsPageContent() {
       const details = await agentApi.getTicketDetails(currentWorkspace.id, ticketId);
       if (details && details.id) {
         setSelectedTicket(details);
+        setDrawerEmailDraft(details.customerEmail || '');
       }
     } catch (err: any) {
       setActionMessage({
@@ -227,9 +284,33 @@ function TicketsPageContent() {
 
   const handleUpdateStatus = async (newStatus: AgentTicket['status']) => {
     if (!currentWorkspace || !selectedTicket) return;
+    if (newStatus === 'RESOLVED' && !showResolutionBox) {
+      setConfirmingClose(false);
+      setResolutionDraft(selectedTicket.resolutionSummary || '');
+      setShowResolutionBox(true);
+      return;
+    }
+    if (newStatus === 'CLOSED' && !confirmingClose) {
+      setShowResolutionBox(false);
+      setConfirmingClose(true);
+      return;
+    }
     try {
-      await agentApi.updateTicketStatus(currentWorkspace.id, selectedTicket.id, newStatus);
-      setActionMessage({ type: 'success', text: 'Statut de la demande mis à jour.' });
+      await agentApi.updateTicket(currentWorkspace.id, selectedTicket.id, {
+        status: newStatus,
+        resolutionSummary: newStatus === 'RESOLVED' ? resolutionDraft.trim() || undefined : undefined,
+      });
+      setShowResolutionBox(false);
+      setConfirmingClose(false);
+      setActionMessage({
+        type: 'success',
+        text:
+          newStatus === 'RESOLVED'
+            ? 'Dossier marqué comme résolu — le client peut confirmer ou contester sur son portail.'
+            : newStatus === 'CLOSED'
+            ? 'Dossier clôturé définitivement (e-mail de clôture & satisfaction envoyé si adresse client renseignée).'
+            : 'Statut de la demande mis à jour.',
+      });
       await openTicketDetails(selectedTicket.id);
       fetchTickets();
     } catch (err: any) {
@@ -237,6 +318,130 @@ function TicketsPageContent() {
         type: 'error',
         text: err?.message || 'Échec de mise à jour du statut.',
       });
+    }
+  };
+
+  const handleResendTicketEmail = async () => {
+    if (!currentWorkspace || !selectedTicket || sendingTicketEmail) return;
+    const cleanEmail = drawerEmailDraft.trim();
+    if (!cleanEmail) {
+      setActionMessage({ type: 'error', text: "Renseignez l'adresse e-mail du client avant l'envoi." });
+      return;
+    }
+    setSendingTicketEmail(true);
+    try {
+      await agentApi.resendTicketEmail(currentWorkspace.id, selectedTicket.id, {
+        customerEmail: cleanEmail,
+      });
+      setActionMessage({
+        type: 'success',
+        text: `Fiche dossier et QR code envoyés par e-mail à ${cleanEmail}.`,
+      });
+      await openTicketDetails(selectedTicket.id);
+    } catch (err: any) {
+      setActionMessage({
+        type: 'error',
+        text: err?.message || "Impossible d'envoyer l'e-mail client.",
+      });
+    } finally {
+      setSendingTicketEmail(false);
+    }
+  };
+
+  const handleUpdateHandlingWorkflow = async (patch: {
+    handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID';
+    recommendedEstablishmentId?: string | null;
+  }) => {
+    if (!currentWorkspace || !selectedTicket || savingWorkflow) return;
+    setSavingWorkflow(true);
+    try {
+      await agentApi.updateTicket(currentWorkspace.id, selectedTicket.id, patch);
+      setActionMessage({ type: 'success', text: 'Parcours de traitement mis à jour.' });
+      await openTicketDetails(selectedTicket.id);
+      fetchTickets();
+    } catch (err: any) {
+      setActionMessage({
+        type: 'error',
+        text: err?.message || 'Impossible de mettre à jour le parcours.',
+      });
+    } finally {
+      setSavingWorkflow(false);
+    }
+  };
+
+  const handleAddTicketNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorkspace || !selectedTicket || !noteText.trim() || submittingNote) return;
+    setSubmittingNote(true);
+    try {
+      await agentApi.updateTicket(currentWorkspace.id, selectedTicket.id, {
+        note: noteText.trim(),
+        isPublic: noteIsPublic,
+      });
+      setNoteText('');
+      setActionMessage({
+        type: 'success',
+        text: noteIsPublic
+          ? 'Message publié sur l’espace de suivi client.'
+          : 'Note interne enregistrée.',
+      });
+      await openTicketDetails(selectedTicket.id);
+    } catch (err: any) {
+      setActionMessage({
+        type: 'error',
+        text: err?.message || 'Impossible d’enregistrer la note.',
+      });
+    } finally {
+      setSubmittingNote(false);
+    }
+  };
+
+  const handleRevokeShare = async (agentId: string) => {
+    if (!currentWorkspace || !selectedTicket) return;
+    try {
+      await agentApi.revokeTicketShare(currentWorkspace.id, selectedTicket.id, agentId);
+      setActionMessage({ type: 'success', text: 'Partage révoqué.' });
+      await openTicketDetails(selectedTicket.id);
+    } catch (err: any) {
+      setActionMessage({
+        type: 'error',
+        text: err?.message || 'Impossible de révoquer le partage.',
+      });
+    }
+  };
+
+  const handleCopyTrackingLink = async () => {
+    if (!selectedTicket?.trackingPath || typeof window === 'undefined') return;
+    const fullUrl = `${window.location.origin}${selectedTicket.trackingPath}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setCopiedTrackingLink(true);
+      setTimeout(() => setCopiedTrackingLink(false), 2000);
+    } catch {
+      setActionMessage({ type: 'error', text: 'Copie impossible dans ce navigateur.' });
+    }
+  };
+
+  const handleSaveTicketConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentWorkspace || savingConfig) return;
+    setSavingConfig(true);
+    try {
+      const updated = await agentApi.updateTicketConfig(currentWorkspace.id, ticketConfig);
+      setTicketConfig({
+        autoCloseDelayHours: Number(updated.autoCloseDelayHours) || 72,
+        autoCloseReminderHoursBefore: Number(updated.autoCloseReminderHoursBefore) || 12,
+        allowCustomerAgencySelection: updated.allowCustomerAgencySelection !== false,
+      });
+      setIsConfigModalOpen(false);
+      setActionMessage({ type: 'success', text: 'Paramètres tickets enregistrés.' });
+    } catch (err: any) {
+      setActionMessage({
+        type: 'error',
+        text: err?.message || 'Impossible de sauvegarder les paramètres.',
+      });
+    } finally {
+      setSavingConfig(false);
     }
   };
 
@@ -255,6 +460,11 @@ function TicketsPageContent() {
         customerPhone: createForm.customerPhone.trim() || undefined,
         customerEmail: createForm.customerEmail.trim() || undefined,
         dueAt,
+        handlingMode: createForm.handlingMode,
+        recommendedEstablishmentId:
+          createForm.handlingMode !== 'REMOTE' && createForm.recommendedEstablishmentId
+            ? createForm.recommendedEstablishmentId
+            : null,
       });
       setIsCreateModalOpen(false);
       setCreateForm({
@@ -266,6 +476,8 @@ function TicketsPageContent() {
         customerPhone: '',
         customerEmail: '',
         dueDays: '3',
+        handlingMode: 'REMOTE',
+        recommendedEstablishmentId: '',
       });
       setActionMessage({ type: 'success', text: 'Demande client créée avec succès.' });
       await fetchTickets();
@@ -303,15 +515,24 @@ function TicketsPageContent() {
 
   const handleReassignTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentWorkspace || !selectedTicket || !reassignForm.newAgentId || submittingReassign) return;
+    if (
+      !currentWorkspace ||
+      !selectedTicket ||
+      !reassignForm.newAgentId ||
+      !reassignForm.reason.trim() ||
+      submittingReassign
+    ) {
+      return;
+    }
     setSubmittingReassign(true);
     try {
       await agentApi.reassignTicket(currentWorkspace.id, selectedTicket.id, {
         newAgentId: reassignForm.newAgentId,
-        reason: reassignForm.reason.trim() || undefined,
+        reason: reassignForm.reason.trim(),
+        handoffSummary: reassignForm.handoffSummary.trim() || undefined,
       });
       setIsReassignModalOpen(false);
-      setReassignForm({ newAgentId: '', reason: '' });
+      setReassignForm({ newAgentId: '', reason: '', handoffSummary: '' });
       setActionMessage({ type: 'success', text: 'Demande réattribuée avec succès.' });
       await openTicketDetails(selectedTicket.id);
       fetchTickets();
@@ -371,10 +592,12 @@ function TicketsPageContent() {
         </div>
       )}
 
-      {/* Barre supérieure Linear-style : Onglets + Recherche + Filtres + Switch Vue + Action */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Barre supérieure Linear-style : Onglets soulignés + Switch Vue + Action */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E5E4DF] pb-2">
+        <div className="flex flex-wrap items-center gap-3">
           <TabStrip
+            variant="underline"
+            className="border-b-0 -mb-2"
             activeId={activeTab}
             onChange={(id) => {
               setActiveTab(id as any);
@@ -384,43 +607,57 @@ function TicketsPageContent() {
               { id: 'my', label: 'Toutes / Actives', count: activeTab === 'my' ? totalCount : undefined },
               { id: 'shared', label: 'Partagées' },
               { id: 'history', label: 'Historique' },
+              { id: 'reception', label: 'Accueil agence' },
             ]}
           />
 
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F4F3EF] border border-[#E5E4DF]">
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              title="Vue liste dense"
-              aria-label="Vue liste"
-              className={`h-7 px-2 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                viewMode === 'list' ? 'bg-white text-[#0D1B3D] font-semibold' : 'text-slate-500 hover:text-[#0D1B3D]'
-              }`}
-            >
-              <LayoutList className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Liste</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('board')}
-              title="Vue tableau Kanban"
-              aria-label="Vue tableau"
-              className={`h-7 px-2 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                viewMode === 'board' ? 'bg-white text-[#0D1B3D] font-semibold' : 'text-slate-500 hover:text-[#0D1B3D]'
-              }`}
-            >
-              <Columns3 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Tableau</span>
-            </button>
-          </div>
+          {activeTab !== 'reception' && (
+            <div className="inline-flex items-center p-0.5 rounded-md bg-[#F5F4F0] border border-[#E5E4DF]">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                title="Vue liste dense"
+                aria-label="Vue liste"
+                className={`h-6 px-2 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  viewMode === 'list' ? 'bg-white text-[#0D1B3D] font-semibold border border-[#E2E0D8]' : 'text-slate-500 hover:text-[#0D1B3D]'
+                }`}
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Liste</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('board')}
+                title="Vue tableau Kanban"
+                aria-label="Vue tableau"
+                className={`h-6 px-2 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                  viewMode === 'board' ? 'bg-white text-[#0D1B3D] font-semibold border border-[#E2E0D8]' : 'text-slate-500 hover:text-[#0D1B3D]'
+                }`}
+              >
+                <Columns3 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Tableau</span>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
+          {canConfigureTickets && (
+            <button
+              type="button"
+              onClick={() => setIsConfigModalOpen(true)}
+              className="h-8 px-2.5 rounded-md bg-white border border-[#E5E4DF] hover:bg-[#FAFAF8] text-xs font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer"
+              title="Paramètres de clôture automatique et agences"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Règles</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => fetchTickets()}
             disabled={loading}
-            className="h-8 w-8 rounded-lg bg-white border border-[#E5E4DF] hover:bg-[#FAFAF8] text-slate-500 hover:text-[#0D1B3D] flex items-center justify-center cursor-pointer"
+            className="h-8 w-8 rounded-md bg-white border border-[#E5E4DF] hover:bg-[#FAFAF8] text-slate-500 hover:text-[#0D1B3D] flex items-center justify-center cursor-pointer"
             title="Actualiser"
             aria-label="Actualiser les demandes"
           >
@@ -430,7 +667,7 @@ function TicketsPageContent() {
           <button
             type="button"
             onClick={() => setIsCreateModalOpen(true)}
-            className="h-9 px-3.5 rounded-xl bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_12px_-4px_rgba(13,27,61,0.4)] active:scale-[0.97] inline-flex items-center gap-1.5 transition-all cursor-pointer"
+            className="h-8 px-3 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-medium active:scale-[0.98] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Nouvelle demande</span>
@@ -438,6 +675,15 @@ function TicketsPageContent() {
         </div>
       </div>
 
+      {activeTab === 'reception' && currentWorkspace ? (
+        <AgencyReceptionDesk
+          workspaceId={currentWorkspace.id}
+          establishments={establishments}
+          teamAgents={teamAgents}
+          onOpenTicketDossier={(ticketId: string) => openTicketDetails(ticketId)}
+        />
+      ) : (
+        <>
       {/* Barre de filtres statut / priorité / recherche */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -539,22 +785,22 @@ function TicketsPageContent() {
           }
         />
       ) : viewMode === 'list' ? (
-        <div className="rounded-2xl zalisk-surface overflow-hidden">
+        <div className="rounded-lg bg-white border border-[#E5E4DF] overflow-hidden">
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#0D1B3D]/8 bg-[#F8F7F3]/90 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400">
-                  <th className="py-3 pl-5 pr-3">Référence</th>
-                  <th className="py-3 px-3">Objet</th>
-                  <th className="py-3 px-3">Client</th>
-                  <th className="py-3 px-3">Responsable</th>
-                  <th className="py-3 px-3">Priorité</th>
-                  <th className="py-3 px-3">Statut</th>
-                  <th className="py-3 px-3 text-right">Activité</th>
-                  <th className="py-3 pl-2 pr-5 w-8" />
+                <tr className="zalisk-table-head">
+                  <th className="py-2.5 pl-4 pr-3 font-medium">Référence</th>
+                  <th className="py-2.5 px-3 font-medium">Objet</th>
+                  <th className="py-2.5 px-3 font-medium">Client</th>
+                  <th className="py-2.5 px-3 font-medium">Responsable</th>
+                  <th className="py-2.5 px-3 font-medium">Priorité</th>
+                  <th className="py-2.5 px-3 font-medium">Statut</th>
+                  <th className="py-2.5 px-3 font-medium text-right">Activité</th>
+                  <th className="py-2.5 pl-2 pr-4 w-8" />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#0D1B3D]/6 text-xs">
+              <tbody className="divide-y divide-[#ECEBE6] text-xs">
                 {visibleTickets.map((t) => {
                   const pMeta = getPriorityMeta(t.priority);
                   const assignee = formatAgentName(t.assignedAgent);
@@ -564,16 +810,16 @@ function TicketsPageContent() {
                       key={t.id}
                       onClick={() => openTicketDetails(t.id)}
                       className={`group cursor-pointer transition-colors ${
-                        isSel ? 'bg-[#0D1B3D]/[0.05]' : 'hover:bg-[#F7F6F1]'
+                        isSel ? 'bg-[#F5F4F0]' : 'hover:bg-[#FAFAF8]'
                       }`}
                     >
-                      <td className="py-3 pl-5 pr-3 font-mono font-bold text-[#0D1B3D] whitespace-nowrap">
+                      <td className="py-2.5 pl-4 pr-3 font-mono font-medium text-[#0D1B3D] whitespace-nowrap">
                         {t.reference}
                       </td>
 
-                      <td className="py-3 px-3 max-w-[290px]">
+                      <td className="py-2.5 px-3 max-w-[290px]">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-[13px] font-semibold text-[#0D1B3D] truncate">{t.title}</span>
+                          <span className="text-[13px] font-medium text-[#0D1B3D] truncate">{t.title}</span>
                           {t.conversationId && (
                             <Link
                               href={`/app/conversations?id=${encodeURIComponent(t.conversationId)}`}
@@ -688,21 +934,21 @@ function TicketsPageContent() {
             return (
               <div
                 key={col.id}
-                className="rounded-2xl bg-[#ECEAE3]/75 border border-[#0D1B3D]/7 p-3 space-y-2.5"
+                className="rounded-lg bg-[#F5F4F0] border border-[#E5E4DF] p-2.5 space-y-2"
               >
-                <div className="px-1.5 py-1 flex items-center justify-between text-xs">
-                  <span className="font-bold text-[#0D1B3D] flex items-center gap-1.5">
-                    <span className={`w-2 h-2 rounded-full ${col.dot}`} />
+                <div className="px-1 py-0.5 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#0D1B3D] flex items-center gap-1.5">
+                    <span className={`w-1.5 h-1.5 rounded-full ${col.dot}`} />
                     <span>{col.title}</span>
                   </span>
-                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                  <span className="text-[11px] font-medium text-slate-500 tabular-nums">
                     {colItems.length}
                   </span>
                 </div>
 
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {colItems.length === 0 ? (
-                    <div className="py-8 text-center text-[11px] text-slate-400">Aucun dossier</div>
+                    <div className="py-7 text-center text-[11px] text-slate-400">Aucun dossier</div>
                   ) : (
                     colItems.map((t) => {
                       const pMeta = getPriorityMeta(t.priority);
@@ -712,7 +958,7 @@ function TicketsPageContent() {
                           key={t.id}
                           type="button"
                           onClick={() => openTicketDetails(t.id)}
-                          className="w-full text-left p-3.5 rounded-xl zalisk-surface zalisk-surface-interactive space-y-2 cursor-pointer"
+                          className="w-full text-left p-3 rounded-md bg-white border border-[#E5E4DF] hover:border-[#CFCEC7] transition-colors space-y-2 cursor-pointer"
                         >
                           <div className="flex items-center justify-between gap-2 text-[10.5px]">
                             <span className="font-mono font-bold text-[#0D1B3D]">{t.reference}</span>
@@ -740,6 +986,8 @@ function TicketsPageContent() {
           })}
         </div>
       )}
+        </>
+      )}
 
       {/* Panneau de détails Intercom/Linear via DetailDrawer */}
       <DetailDrawer
@@ -750,25 +998,50 @@ function TicketsPageContent() {
         widthClass="max-w-[520px]"
         footer={
           selectedTicket && !isSelectedReadOnly ? (
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setIsShareModalOpen(true)}
-                className="h-8 px-3 rounded-lg bg-white border border-[#E5E4DF] hover:bg-[#FAFAF8] text-xs font-semibold text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Share2 className="w-3.5 h-3.5 text-slate-500" />
-                <span>Partager</span>
-              </button>
-              {canReassign && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setIsReassignModalOpen(true)}
-                  className="h-8 px-3 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setIsShareModalOpen(true)}
+                  className="h-8 px-2.5 rounded-lg bg-white border border-[#E5E4DF] hover:bg-[#FAFAF8] text-xs font-semibold text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <ArrowRightLeft className="w-3.5 h-3.5" />
-                  <span>Réattribuer</span>
+                  <Share2 className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Partager</span>
                 </button>
-              )}
+                {canReassign && (
+                  <button
+                    type="button"
+                    onClick={() => setIsReassignModalOpen(true)}
+                    className="h-8 px-2.5 rounded-lg bg-white border border-[#E5E4DF] hover:bg-[#FAFAF8] text-xs font-semibold text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Réattribuer</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {selectedTicket.status !== 'RESOLVED' && selectedTicket.status !== 'CLOSED' && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateStatus('RESOLVED')}
+                    className="h-8 px-3 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Résoudre</span>
+                  </button>
+                )}
+                {selectedTicket.status !== 'CLOSED' && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateStatus('CLOSED')}
+                    className="h-8 px-3 rounded-lg bg-white border border-[#0D1B3D]/30 hover:bg-[#F5F4F0] text-[#0D1B3D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Clôturer</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : undefined
         }
@@ -804,7 +1077,7 @@ function TicketsPageContent() {
                         key={st.id}
                         type="button"
                         onClick={() => handleUpdateStatus(st.id)}
-                        disabled={selectedTicket.status === st.id}
+                        disabled={selectedTicket.status === st.id && st.id !== 'RESOLVED'}
                         className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                           selectedTicket.status === st.id
                             ? 'bg-[#0D1B3D] text-white font-semibold'
@@ -814,6 +1087,280 @@ function TicketsPageContent() {
                         {st.label}
                       </button>
                     ))}
+                  </div>
+                )}
+
+                {showResolutionBox && !isSelectedReadOnly && (
+                  <div className="p-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] space-y-2">
+                    <label className="block text-[11px] font-semibold text-[#0D1B3D]">
+                      Résumé public de résolution (visible par le client)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={resolutionDraft}
+                      onChange={(e) => setResolutionDraft(e.target.value)}
+                      placeholder="Ex: Votre équipement a été remplacé et testé. Merci de confirmer sur votre espace de suivi."
+                      className="w-full p-2 rounded-md bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:border-[#0D1B3D] focus:outline-none"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowResolutionBox(false)}
+                        className="h-7 px-2.5 rounded-md text-[11px] text-slate-600 hover:bg-[#ECEBE6] cursor-pointer"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStatus('RESOLVED')}
+                        className="h-7 px-3 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Marquer comme résolu
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {confirmingClose && !isSelectedReadOnly && (
+                  <div className="p-3 rounded-lg bg-[#FAFAF8] border border-[#0D1B3D]/30 space-y-2">
+                    <p className="text-[11.5px] font-semibold text-[#0D1B3D]">
+                      Clôturer définitivement ce dossier ?
+                    </p>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      Le client ne pourra plus y répondre et recevra l&apos;e-mail de clôture avec l&apos;enquête de satisfaction (si son e-mail est renseigné). Pour lui laisser la possibilité de confirmer ou contester, utilisez plutôt « Résolu ».
+                    </p>
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingClose(false)}
+                        className="h-7 px-2.5 rounded-md text-[11px] text-slate-600 hover:bg-[#ECEBE6] cursor-pointer"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateStatus('CLOSED')}
+                        className="h-7 px-3 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Confirmer la clôture
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {selectedTicket.satisfaction && (
+                  <div className="p-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
+                        Satisfaction client (CSAT)
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-[#0D1B3D] tabular-nums">
+                        <Star className="w-3.5 h-3.5 fill-[#0D1B3D] text-[#0D1B3D]" />
+                        {selectedTicket.satisfaction.score}/5
+                      </span>
+                    </div>
+                    {selectedTicket.satisfaction.tags && selectedTicket.satisfaction.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {selectedTicket.satisfaction.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-1.5 py-0.5 rounded bg-white border border-[#E5E4DF] text-[10.5px] text-[#0D1B3D]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {selectedTicket.satisfaction.comment && (
+                      <p className="text-[11.5px] text-slate-700 leading-relaxed">
+                        « {selectedTicket.satisfaction.comment} »
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {selectedTicket.status === 'RESOLVED' && selectedTicket.autoCloseAt && (
+                  <div className="p-2.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[11px] text-slate-600 flex items-center justify-between gap-2">
+                    <span>Clôture automatique prévue sans retour client :</span>
+                    <span className="font-semibold text-[#0D1B3D] tabular-nums">
+                      {formatDateTime(selectedTicket.autoCloseAt)}
+                    </span>
+                  </div>
+                )}
+
+                {typeof selectedTicket.reopenCount === 'number' && selectedTicket.reopenCount > 0 && (
+                  <div className="p-2.5 rounded-lg bg-[#FDF8EC] border border-[#F2E2B8] text-[11px] text-amber-900 flex items-center gap-2">
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                    <span>
+                      Dossier rouvert {selectedTicket.reopenCount} fois suite à une contestation client.
+                    </span>
+                  </div>
+                )}
+              </section>
+
+              {/* Espace de suivi client sécurisé (sans compte) */}
+              {selectedTicket.trackingPath && (
+                <section className="p-4 bg-[#FAFAF8] space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                      Espace de suivi client
+                    </span>
+                    <span className="text-[10.5px] text-slate-500 font-mono">
+                      {selectedTicket.reference}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Lien sécurisé sans compte permettant au client de suivre l&apos;avancement, répondre, envoyer des pièces et confirmer la résolution.
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleCopyTrackingLink}
+                      className="flex-1 h-8 px-2.5 rounded-md bg-white border border-[#E5E4DF] hover:bg-[#F4F3EF] text-[#0D1B3D] text-[11px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedTrackingLink ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Lien copié</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-slate-500" />
+                          <span>Copier le lien client</span>
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href={selectedTicket.trackingPath}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="h-8 px-2.5 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-[11px] font-medium inline-flex items-center gap-1"
+                    >
+                      <span>Ouvrir</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+
+                  {!isSelectedReadOnly && (
+                    <div className="pt-2 border-t border-[#ECEBE6] space-y-1.5">
+                      <label className="text-[10.5px] font-semibold text-slate-600 flex items-center gap-1.5">
+                        <Mail className="w-3 h-3 text-slate-500" />
+                        <span>
+                          {selectedTicket.customerEmail
+                            ? 'E-mail client (envoi du suivi, QR code & CSAT)'
+                            : 'Aucun e-mail client — ajoutez-le pour envoyer le suivi & QR code'}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="email"
+                          value={drawerEmailDraft}
+                          onChange={(e) => setDrawerEmailDraft(e.target.value)}
+                          placeholder="client@exemple.com"
+                          className="flex-1 h-8 px-2.5 rounded-md bg-white border border-[#E5E4DF] text-[11px] text-[#0D1B3D] focus:border-[#0D1B3D] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={sendingTicketEmail || !drawerEmailDraft.trim()}
+                          onClick={handleResendTicketEmail}
+                          className="h-8 px-2.5 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 shrink-0"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>{sendingTicketEmail ? 'Envoi…' : selectedTicket.customerEmail ? 'Renvoyer' : 'Envoyer'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Parcours de traitement : À distance / En agence / Hybride */}
+              <section className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>Parcours de traitement</span>
+                  </span>
+                  <span className="text-[11px] font-medium text-[#0D1B3D]">
+                    {selectedTicket.handlingMode === 'IN_AGENCY'
+                      ? 'En agence'
+                      : selectedTicket.handlingMode === 'HYBRID'
+                      ? 'Hybride'
+                      : 'À distance'}
+                  </span>
+                </div>
+
+                {!isSelectedReadOnly && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'REMOTE', label: 'À distance' },
+                        { id: 'IN_AGENCY', label: 'En agence' },
+                        { id: 'HYBRID', label: 'Hybride' },
+                      ] as const
+                    ).map((mode) => {
+                      const active = (selectedTicket.handlingMode || 'REMOTE') === mode.id;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          disabled={savingWorkflow || active}
+                          onClick={() => handleUpdateHandlingWorkflow({ handlingMode: mode.id })}
+                          className={`h-7 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#0D1B3D] text-white font-semibold'
+                              : 'bg-[#FAFAF8] border border-[#E5E4DF] text-slate-600 hover:text-[#0D1B3D]'
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {establishments.length > 0 && (selectedTicket.handlingMode || 'REMOTE') !== 'REMOTE' && (
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] text-slate-500">
+                      Agence recommandée pour le passage client
+                    </label>
+                    <select
+                      disabled={isSelectedReadOnly || savingWorkflow}
+                      value={
+                        selectedTicket.selectedEstablishment?.id ||
+                        selectedTicket.recommendedEstablishment?.id ||
+                        selectedTicket.selectedEstablishmentId ||
+                        selectedTicket.recommendedEstablishmentId ||
+                        ''
+                      }
+                      onChange={(e) =>
+                        handleUpdateHandlingWorkflow({
+                          recommendedEstablishmentId: e.target.value || null,
+                        })
+                      }
+                      className="w-full h-8 px-2.5 rounded-md bg-[#FAFAF8] border border-[#E5E4DF] text-xs text-[#0D1B3D]"
+                    >
+                      <option value="">Aucune agence assignée</option>
+                      {establishments.map((est) => (
+                        <option key={est.id} value={est.id}>
+                          {est.name}
+                          {est.city ? ` · ${est.city}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {selectedTicket.agencyArrivedAt && (
+                  <div className="p-2.5 rounded-lg bg-[#0D1B3D] text-white text-[11px] space-y-0.5">
+                    <p className="font-semibold">
+                      Client arrivé en agence le {formatDateTime(selectedTicket.agencyArrivedAt)}
+                    </p>
+                    {selectedTicket.agencyEstablishment?.name && (
+                      <p className="text-white/80">
+                        Agence : {selectedTicket.agencyEstablishment.name}
+                      </p>
+                    )}
                   </div>
                 )}
               </section>
@@ -911,20 +1458,92 @@ function TicketsPageContent() {
                     Partages ({selectedTicket.shares.length})
                   </span>
                   <div className="space-y-1.5">
-                    {selectedTicket.shares.map((s) => (
-                      <div
-                        key={s.id}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] flex items-center justify-between"
-                      >
-                        <span className="font-medium text-[#0D1B3D]">
-                          {formatAgentName(s.agent || s.sharedWithAgent) || 'Collaborateur'}
-                        </span>
-                        <span className="text-[10.5px] text-slate-500">
-                          {s.accessLevel === 'READ_ONLY' ? 'Lecture seule' : 'Contribution'}
-                        </span>
-                      </div>
-                    ))}
+                    {selectedTicket.shares.map((s) => {
+                      const shareAgentId = s.agentId || s.agent?.id || s.sharedWithAgent?.id;
+                      return (
+                        <div
+                          key={s.id}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-[#0D1B3D] block truncate">
+                              {formatAgentName(s.agent || s.sharedWithAgent) || 'Collaborateur'}
+                            </span>
+                            <span className="text-[10.5px] text-slate-500">
+                              {s.accessLevel === 'READ_ONLY' ? 'Lecture seule' : 'Contribution'}
+                              {s.expiresAt ? ` · jusqu'au ${formatDateTime(s.expiresAt)}` : ''}
+                            </span>
+                          </div>
+                          {!isSelectedReadOnly && shareAgentId && (
+                            <button
+                              type="button"
+                              onClick={() => handleRevokeShare(shareAgentId)}
+                              title="Révoquer l'accès partagé"
+                              className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
+                </section>
+              )}
+
+              {/* Ajouter une note interne ou un message public client */}
+              {!isSelectedReadOnly && (
+                <section className="p-4 space-y-2.5 text-xs bg-[#FAFAF8]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                      Ajouter un suivi
+                    </span>
+                    <div className="inline-flex items-center p-0.5 rounded-md bg-white border border-[#E5E4DF]">
+                      <button
+                        type="button"
+                        onClick={() => setNoteIsPublic(false)}
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                          !noteIsPublic ? 'bg-[#0D1B3D] text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        <Lock className="w-2.5 h-2.5" />
+                        <span>Interne</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNoteIsPublic(true)}
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                          noteIsPublic ? 'bg-[#0D1B3D] text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        <Globe className="w-2.5 h-2.5" />
+                        <span>Client</span>
+                      </button>
+                    </div>
+                  </div>
+                  <form onSubmit={handleAddTicketNote} className="space-y-2">
+                    <textarea
+                      rows={2}
+                      value={noteText}
+                      onChange={(e) => setNoteText(e.target.value)}
+                      placeholder={
+                        noteIsPublic
+                          ? 'Message visible sur l’espace de suivi client (demande de pièce, consigne agence…)'
+                          : 'Note interne réservée à l’équipe (invisible pour le client)…'
+                      }
+                      className="w-full p-2.5 rounded-lg bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:border-[#0D1B3D] focus:outline-none"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={submittingNote || !noteText.trim()}
+                        className="h-7 px-3 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>{submittingNote ? 'Envoi…' : noteIsPublic ? 'Publier au client' : 'Enregistrer la note'}</span>
+                      </button>
+                    </div>
+                  </form>
                 </section>
               )}
 
@@ -942,7 +1561,18 @@ function TicketsPageContent() {
                       const label = act.content || act.action || act.type || 'Mise à jour';
                       return (
                         <div key={act.id} className="border-l-2 border-[#E5E4DF] pl-2.5 space-y-0.5">
-                          <p className="text-[#0D1B3D] font-medium">{label}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-[#0D1B3D] font-medium flex-1">{label}</p>
+                            {act.isPublic ? (
+                              <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#F5F4F0] text-[#0D1B3D] font-medium shrink-0">
+                                Public
+                              </span>
+                            ) : (
+                              <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
+                                Interne
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[10.5px] text-slate-400 tabular-nums">
                             {actor} · {formatDateTime(act.createdAt)}
                           </p>
@@ -1023,6 +1653,46 @@ function TicketsPageContent() {
                 className="w-full h-9 px-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D] focus:bg-white focus:border-[#0D1B3D] focus:outline-none"
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-semibold text-[#0D1B3D] mb-1">Parcours de traitement</label>
+              <select
+                value={createForm.handlingMode}
+                onChange={(e) =>
+                  setCreateForm((f) => ({
+                    ...f,
+                    handlingMode: e.target.value as 'REMOTE' | 'IN_AGENCY' | 'HYBRID',
+                  }))
+                }
+                className="w-full h-9 px-2.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D] focus:bg-white focus:border-[#0D1B3D] focus:outline-none"
+              >
+                <option value="REMOTE">À distance</option>
+                <option value="IN_AGENCY">En agence</option>
+                <option value="HYBRID">Hybride (distance + agence)</option>
+              </select>
+            </div>
+            {createForm.handlingMode !== 'REMOTE' && establishments.length > 0 && (
+              <div>
+                <label className="block font-semibold text-[#0D1B3D] mb-1">Agence recommandée</label>
+                <select
+                  value={createForm.recommendedEstablishmentId}
+                  onChange={(e) =>
+                    setCreateForm((f) => ({ ...f, recommendedEstablishmentId: e.target.value }))
+                  }
+                  className="w-full h-9 px-2.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D] focus:bg-white focus:border-[#0D1B3D] focus:outline-none"
+                >
+                  <option value="">Sélectionner une agence…</option>
+                  {establishments.map((est) => (
+                    <option key={est.id} value={est.id}>
+                      {est.name}
+                      {est.city ? ` · ${est.city}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="pt-2 border-t border-[#E5E4DF] space-y-2.5">
@@ -1181,13 +1851,27 @@ function TicketsPageContent() {
             </select>
           </div>
           <div>
-            <label className="block font-semibold text-[#0D1B3D] mb-1">Motif (optionnel)</label>
+            <label className="block font-semibold text-[#0D1B3D] mb-1">Motif du transfert *</label>
             <input
               type="text"
+              required
+              minLength={3}
               value={reassignForm.reason}
               onChange={(e) => setReassignForm((f) => ({ ...f, reason: e.target.value }))}
-              placeholder="Ex: Transfert vers équipe facturation"
+              placeholder="Ex: Transfert vers équipe facturation pour vérification paiement"
               className="w-full h-9 px-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D]"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-[#0D1B3D] mb-1">
+              Résumé de contexte pour le nouveau responsable
+            </label>
+            <textarea
+              rows={2}
+              value={reassignForm.handoffSummary}
+              onChange={(e) => setReassignForm((f) => ({ ...f, handoffSummary: e.target.value }))}
+              placeholder="Points déjà vérifiés, pièces reçues, prochaine étape attendue…"
+              className="w-full p-2.5 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D]"
             />
           </div>
           <div className="flex justify-end gap-2 pt-3 border-t border-[#E5E4DF]">
@@ -1200,10 +1884,103 @@ function TicketsPageContent() {
             </button>
             <button
               type="submit"
-              disabled={submittingReassign}
+              disabled={submittingReassign || !reassignForm.reason.trim()}
               className="h-8 px-4 rounded-lg bg-[#0D1B3D] text-white font-semibold cursor-pointer disabled:opacity-50"
             >
               {submittingReassign ? 'Transfert…' : 'Confirmer'}
+            </button>
+          </div>
+        </form>
+      </ActionModal>
+
+      {/* Modale : Règles de gestion des tickets (OWNER / ADMIN) */}
+      <ActionModal
+        isOpen={isConfigModalOpen && canConfigureTickets}
+        onClose={() => setIsConfigModalOpen(false)}
+        title="Règles des tickets"
+        subtitle="Clôture automatique après résolution et choix d'agence client"
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleSaveTicketConfig} className="space-y-3.5 text-xs">
+          <div>
+            <label className="block font-semibold text-[#0D1B3D] mb-1">
+              Délai de clôture automatique après résolution (heures)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={720}
+              required
+              value={ticketConfig.autoCloseDelayHours}
+              onChange={(e) =>
+                setTicketConfig((c) => ({
+                  ...c,
+                  autoCloseDelayHours: Math.max(1, Number(e.target.value) || 72),
+                }))
+              }
+              className="w-full h-9 px-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D]"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Sans confirmation ni contestation du client, le ticket résolu passe automatiquement en Clôturé après ce délai.
+            </p>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#0D1B3D] mb-1">
+              Rappel avant clôture automatique (heures avant l&apos;échéance)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={168}
+              required
+              value={ticketConfig.autoCloseReminderHoursBefore}
+              onChange={(e) =>
+                setTicketConfig((c) => ({
+                  ...c,
+                  autoCloseReminderHoursBefore: Math.max(0, Number(e.target.value) || 0),
+                }))
+              }
+              className="w-full h-9 px-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[#0D1B3D]"
+            />
+          </div>
+
+          <label className="flex items-start gap-2.5 p-3 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={ticketConfig.allowCustomerAgencySelection}
+              onChange={(e) =>
+                setTicketConfig((c) => ({
+                  ...c,
+                  allowCustomerAgencySelection: e.target.checked,
+                }))
+              }
+              className="mt-0.5 accent-[#0D1B3D]"
+            />
+            <span>
+              <span className="font-semibold text-[#0D1B3D] block">
+                Autoriser le client à choisir une autre agence
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Sur les parcours En agence et Hybride, le client peut sélectionner une autre agence active de votre entreprise depuis son espace de suivi.
+              </span>
+            </span>
+          </label>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-[#E5E4DF]">
+            <button
+              type="button"
+              onClick={() => setIsConfigModalOpen(false)}
+              className="h-8 px-3 rounded-lg text-slate-600 hover:bg-[#F4F3EF] font-semibold cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={savingConfig}
+              className="h-8 px-4 rounded-lg bg-[#0D1B3D] text-white font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {savingConfig ? 'Enregistrement…' : 'Enregistrer'}
             </button>
           </div>
         </form>

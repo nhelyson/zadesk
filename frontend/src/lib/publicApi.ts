@@ -156,6 +156,50 @@ export async function sendPublicChatMessage(
   }
 }
 
+export interface PublicHandoffStatus {
+  phase: "AI_ACTIVE" | "SEARCHING_ADVISOR" | "WAITING_OFFLINE" | "ADVISOR_JOINED" | "RESOLVED";
+  advisorFirstName?: string | null;
+  hasContactEmail?: boolean;
+}
+
+export interface PublicLinkedTicket {
+  reference: string;
+  title: string;
+  status: string;
+  clientStatusLabel: string;
+  handlingMode: "REMOTE" | "IN_AGENCY" | "HYBRID" | string;
+  trackingPath?: string | null;
+  qrPayload?: string;
+  hasCustomerEmail?: boolean;
+  maskedCustomerEmail?: string | null;
+  resolutionSummary?: string | null;
+  autoCloseAt?: string | null;
+  activeEstablishment?: {
+    id: string;
+    name: string;
+    address: string;
+    city: string;
+    phone?: string | null;
+    openingHours?: string | null;
+  } | null;
+  progressionSteps?: Array<{
+    key: string;
+    label: string;
+    state: "completed" | "current" | "upcoming";
+    at?: string | null;
+  }>;
+  satisfaction?: {
+    score: number;
+    tags?: string[];
+    comment?: string | null;
+    submittedAt?: string | null;
+  } | null;
+  canConfirmOrContest?: boolean;
+  canRateSatisfaction?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /**
  * Fetch real chat history from company SAV desk
  */
@@ -167,8 +211,10 @@ export async function fetchPublicChatMessages(
   success: boolean;
   status?: number;
   messages?: any[];
+  linkedTickets?: PublicLinkedTicket[];
   conversation?: any;
   typing?: { isEnterpriseTyping: boolean; typingAgentName: string | null };
+  handoffStatus?: PublicHandoffStatus | null;
   error?: string;
   message?: string;
 }> {

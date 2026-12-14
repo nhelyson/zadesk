@@ -1,4 +1,5 @@
 import type { AgentConversationItem } from '@/types/workspace';
+import type { PulseTicketItem } from './pulseSpatialLayout';
 
 export interface PulseReadStore {
   readAt: Record<string, number>;
@@ -324,6 +325,275 @@ export function applyIncomingPulseEventToConversations(
       ],
     };
     return [createdConv, ...prev];
+  }
+
+  if (
+    event.type === 'PULSE_CONVERSATION_UPDATED' ||
+    event.type === 'AI_SUPERVISION_UPDATED' ||
+    event.type === 'AI_HANDOFF_PROPOSED' ||
+    event.type === 'AI_HANDOFF_ACCEPTED' ||
+    event.type === 'AI_HANDOFF_DECLINED' ||
+    event.type === 'AI_HUMAN_TAKEOVER'
+  ) {
+    if (idx === -1) return prev;
+    const existing = prev[idx];
+    const evtAny = event as any;
+    const prevSup = existing.aiSupervision || null;
+    const nextSupervisionStatus =
+      evtAny.supervisionStatus ||
+      (event.type === 'AI_HANDOFF_PROPOSED'
+        ? 'HANDOFF_PROPOSED'
+        : event.type === 'AI_HANDOFF_ACCEPTED' || event.type === 'AI_HUMAN_TAKEOVER'
+          ? 'HUMAN_ASSIGNED'
+          : event.type === 'AI_HANDOFF_DECLINED'
+            ? 'WAITING_ASSIGNMENT'
+            : prevSup?.state);
+
+    const nextAssignedAgentId =
+      evtAny.assignedAgentId !== undefined ? evtAny.assignedAgentId : existing.assignedAgentId;
+    const nextAiPaused =
+      evtAny.aiPaused !== undefined ? Boolean(evtAny.aiPaused) : existing.aiPaused;
+
+    const updatedConv: AgentConversationItem = {
+      ...existing,
+      status: (evtAny.status as AgentConversationItem['status']) || existing.status,
+      assignedAgentId: nextAssignedAgentId,
+      aiPaused: nextAiPaused,
+      aiPausedReason:
+        evtAny.aiPausedReason !== undefined ? evtAny.aiPausedReason : existing.aiPausedReason,
+      aiAutoReplyCount:
+        typeof evtAny.aiAutoReplyCount === 'number'
+          ? evtAny.aiAutoReplyCount
+          : existing.aiAutoReplyCount,
+      aiSupervision: prevSup
+        ? {
+            ...prevSup,
+            state: nextSupervisionStatus || prevSup.state,
+            aiActive: nextSupervisionStatus === 'AI_ACTIVE',
+            aiPaused: Boolean(nextAiPaused),
+            needsHumanIntervention:
+              nextSupervisionStatus === 'HANDOFF_PROPOSED' ||
+              nextSupervisionStatus === 'WAITING_ASSIGNMENT',
+            waitingAssignment: nextSupervisionStatus === 'WAITING_ASSIGNMENT',
+            proposedAgent:
+              event.type === 'AI_HANDOFF_PROPOSED' && evtAny.proposedAgentId
+                ? {
+                    id: evtAny.proposedAgentId,
+                    name: evtAny.proposedAgentName || 'Conseiller pressenti',
+                    proposalId: evtAny.proposalId || null,
+                    reasonLabel: evtAny.reasonLabel || null,
+                  }
+                : event.type === 'AI_HANDOFF_ACCEPTED' ||
+                    event.type === 'AI_HUMAN_TAKEOVER' ||
+                    event.type === 'AI_HANDOFF_DECLINED'
+                  ? null
+                  : prevSup.proposedAgent || null,
+          }
+        : prevSup,
+    };
+
+    const next = [...prev];
+    next[idx] = updatedConv;
+    return next;
+  }
+
+  return prev;
+}
+
+export function normalizeWorkspaceTicketToPulse(raw: any): PulseTicketItem | null {
+  const id = raw?.ticketId || raw?.id;
+  if (!id) return null;
+  const agentName =
+    raw?.assignedAgentInfo
+      ? [raw.assignedAgentInfo.firstName, raw.assignedAgentInfo.lastName].filter(Boolean).join(' ').trim() ||
+        raw.assignedAgentInfo.email
+      : typeof raw?.assignedAgent === 'string' && raw.assignedAgent !== 'Non assigné'
+      ? raw.assignedAgent
+      : null;
+
+  return {
+    id: String(id),
+    reference: String(raw.reference || raw.id || ''),
+    title: String(raw.title || raw.subject || 'Ticket sans titre'),
+    description: raw.description ?? raw.aiSummary ?? '',
+    category: raw.category || 'Général',
+    priority: String(raw.priority || 'MEDIUM').toUpperCase(),
+    status: String(raw.status || 'OPEN').toUpperCase(),
+    customerName: String(raw.customerName || 'Client'),
+    customerPhone: raw.customerPhone || null,
+    customerEmail: raw.customerEmail || null,
+    assignedAgentId: raw.assignedAgentId || raw.assignedAgentInfo?.id || null,
+    assignedAgentName: agentName,
+    conversationId: raw.conversationId || raw.conversation?.id || null,
+    conversationStatus: raw.conversation?.status || null,
+    slaDueAt: raw.slaDueAt || null,
+    createdAt: raw.createdAtIso || raw.createdAt || null,
+    updatedAt: raw.updatedAtIso || raw.updatedAt || null,
+    resolvedAt: raw.resolvedAt || null,
+    closedAt: raw.closedAt || null,
+    handlingMode: raw.handlingMode || 'REMOTE',
+    agencyArrivedAt: raw.agencyArrivedAt || null,
+    shares: Array.isArray(raw.shares) ? raw.shares : [],
+    isShared: false,
+  };
+}
+
+export function normalizeAgentTicketToPulse(
+  raw: any,
+  opts?: { isShared?: boolean; currentUserId?: string | null }
+): PulseTicketItem | null {
+  const id = raw?.id || raw?.ticketId;
+  if (!id) return null;
+  const agentObj = raw?.assignedAgent;
+  const agentName =
+    agentObj && typeof agentObj === 'object'
+      ? [agentObj.firstName, agentObj.lastName].filter(Boolean).join(' ').trim() || agentObj.email || null
+      : typeof agentObj === 'string' && agentObj !== 'Non assigné'
+      ? agentObj
+      : null;
+
+  const isAssignedToMe = Boolean(opts?.currentUserId && raw.assignedAgentId === opts.currentUserId);
+  const shareAccess = raw?.shareInfo?.accessLevel;
+  const myAccessLevel: 'ASSIGNED' | 'CONTRIBUTE' | 'READ_ONLY' = isAssignedToMe
+    ? 'ASSIGNED'
+    : shareAccess === 'READ_ONLY'
+    ? 'READ_ONLY'
+    : 'CONTRIBUTE';
+
+  return {
+    id: String(id),
+    reference: String(raw.reference || id),
+    title: String(raw.title || 'Ticket sans titre'),
+    description: raw.description ?? '',
+    category: raw.category || 'Général',
+    priority: String(raw.priority || 'MEDIUM').toUpperCase(),
+    status: String(raw.status || 'OPEN').toUpperCase(),
+    customerName: String(raw.customerName || 'Client'),
+    customerPhone: raw.customerPhone || null,
+    customerEmail: raw.customerEmail || null,
+    assignedAgentId: raw.assignedAgentId || agentObj?.id || null,
+    assignedAgentName: agentName,
+    conversationId: raw.conversationId || raw.conversation?.id || null,
+    conversationStatus: raw.conversation?.status || null,
+    slaDueAt: raw.slaDueAt || null,
+    createdAt: raw.createdAt || null,
+    updatedAt: raw.updatedAt || null,
+    resolvedAt: raw.resolvedAt || null,
+    closedAt: raw.closedAt || null,
+    handlingMode: raw.handlingMode || 'REMOTE',
+    agencyArrivedAt: raw.agencyArrivedAt || null,
+    shares: Array.isArray(raw.shares) ? raw.shares : [],
+    isShared: Boolean(opts?.isShared || raw?.shareInfo),
+    myAccessLevel,
+  };
+}
+
+export function matchesTicketFilter(ticket: PulseTicketItem, statusFilter: string): boolean {
+  if (!statusFilter || statusFilter === 'ALL') return true;
+  const st = String(ticket.status || 'OPEN').toUpperCase();
+  if (statusFilter === 'UNREAD') return false; // Unread is conversation-specific
+  if (statusFilter === 'RESOLVED') return st === 'RESOLVED' || st === 'CLOSED';
+  if (statusFilter === 'ACTIVE') return st === 'OPEN' || st === 'IN_PROGRESS' || st === 'PENDING_ASSIGNMENT';
+  if (statusFilter === 'WAITING_CUSTOMER') return st === 'WAITING_CUSTOMER';
+  if (statusFilter === 'PENDING_ASSIGNMENT') return st === 'PENDING_ASSIGNMENT' || !ticket.assignedAgentId;
+  if (statusFilter === 'IN_PROGRESS') return st === 'IN_PROGRESS';
+  return st === statusFilter;
+}
+
+export function matchesTicketSearch(ticket: PulseTicketItem, searchTerm: string): boolean {
+  const q = searchTerm.trim().toLowerCase();
+  if (!q) return true;
+  return (
+    ticket.reference.toLowerCase().includes(q) ||
+    ticket.title.toLowerCase().includes(q) ||
+    Boolean(ticket.description && ticket.description.toLowerCase().includes(q)) ||
+    ticket.customerName.toLowerCase().includes(q) ||
+    Boolean(ticket.customerPhone && ticket.customerPhone.toLowerCase().includes(q)) ||
+    Boolean(ticket.customerEmail && ticket.customerEmail.toLowerCase().includes(q)) ||
+    Boolean(ticket.category && ticket.category.toLowerCase().includes(q)) ||
+    Boolean(ticket.assignedAgentName && ticket.assignedAgentName.toLowerCase().includes(q))
+  );
+}
+
+export function applyIncomingPulseEventToTickets(
+  prev: PulseTicketItem[],
+  event: any
+): PulseTicketItem[] {
+  if (!event?.ticketId) return prev;
+  const idx = prev.findIndex((t) => t.id === event.ticketId);
+  const nowIso = event.updatedAt || event.timestamp || new Date().toISOString();
+
+  if (event.type === 'TICKET_CREATED') {
+    if (idx !== -1) return prev;
+    const created: PulseTicketItem = {
+      id: String(event.ticketId),
+      reference: String(event.reference || event.ticketId),
+      title: String(event.title || 'Nouveau ticket'),
+      description: event.description || '',
+      category: event.category || 'Général',
+      priority: String(event.priority || 'MEDIUM').toUpperCase(),
+      status: String(event.status || 'OPEN').toUpperCase(),
+      customerName: String(event.customerName || 'Client'),
+      customerPhone: event.customerPhone || null,
+      customerEmail: event.customerEmail || null,
+      assignedAgentId: event.assignedAgentId || null,
+      assignedAgentName: event.assignedAgentName || null,
+      conversationId: event.conversationId || null,
+      slaDueAt: event.slaDueAt || null,
+      createdAt: event.createdAt || nowIso,
+      updatedAt: nowIso,
+      shares: [],
+    };
+    return [created, ...prev];
+  }
+
+    if (
+      [
+        'TICKET_UPDATED',
+        'TICKET_STATUS_CHANGED',
+        'TICKET_PRIORITY_CHANGED',
+        'TICKET_ASSIGNED',
+        'TICKET_REASSIGNED',
+        'TICKET_SHARED',
+        'TICKET_SHARE_REVOKED',
+        'TICKET_AGENCY_ARRIVED',
+        'TICKET_REOPENED',
+        'TICKET_AUTO_CLOSED',
+      ].includes(event.type)
+    ) {
+    if (idx === -1) return prev;
+    const existing = prev[idx];
+    const nextShares =
+      event.type === 'TICKET_SHARED' && event.sharedAgentId
+        ? [
+            ...(existing.shares || []).filter((s) => s.agentId !== event.sharedAgentId),
+            { agentId: event.sharedAgentId, accessLevel: event.accessLevel || 'READ_ONLY' },
+          ]
+        : existing.shares;
+
+    const updated: PulseTicketItem = {
+      ...existing,
+      status: event.status ? String(event.status).toUpperCase() : existing.status,
+      priority: event.priority ? String(event.priority).toUpperCase() : existing.priority,
+      assignedAgentId:
+        event.assignedAgentId !== undefined ? event.assignedAgentId : existing.assignedAgentId,
+      assignedAgentName:
+        event.assignedAgentName !== undefined ? event.assignedAgentName : existing.assignedAgentName,
+      conversationId:
+        event.conversationId !== undefined ? event.conversationId : existing.conversationId,
+      slaDueAt: event.slaDueAt !== undefined ? event.slaDueAt : existing.slaDueAt,
+      resolvedAt: event.resolvedAt !== undefined ? event.resolvedAt : existing.resolvedAt,
+      closedAt: event.closedAt !== undefined ? event.closedAt : existing.closedAt,
+      handlingMode: event.handlingMode !== undefined ? event.handlingMode : existing.handlingMode,
+      agencyArrivedAt:
+        event.agencyArrivedAt !== undefined ? event.agencyArrivedAt : existing.agencyArrivedAt,
+      updatedAt: nowIso,
+      shares: nextShares,
+    };
+
+    const next = [...prev];
+    next[idx] = updated;
+    return next;
   }
 
   return prev;

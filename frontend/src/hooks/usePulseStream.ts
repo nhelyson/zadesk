@@ -17,11 +17,24 @@ export interface PulseEventData {
   contentPreview?: string;
   isInternalNote?: boolean;
   assignedAgentId?: string | null;
+  assignedAgentName?: string | null;
+  previousAgentId?: string | null;
+  ticketId?: string;
+  reference?: string | null;
+  title?: string | null;
+  description?: string | null;
   customerName?: string;
+  customerPhone?: string | null;
+  customerEmail?: string | null;
   category?: string;
   isClientMessage?: boolean;
   status?: string;
   priority?: string;
+  slaDueAt?: string | null;
+  resolvedAt?: string | null;
+  closedAt?: string | null;
+  sharedAgentId?: string | null;
+  accessLevel?: string | null;
   actorType?: 'CUSTOMER' | 'AGENT' | string;
   actorId?: string | null;
   actorName?: string | null;
@@ -163,7 +176,9 @@ export function usePulseStream({
             }
 
             const toastType: PulseNotificationItem['type'] =
-              n.category === 'CONTROL_CENTER' || n.severity === 'CRITICAL'
+              n.category === 'CONTROL_CENTER' ||
+              n.category === 'CRITICAL_ALERT' ||
+              n.severity === 'CRITICAL'
                 ? 'ALERT'
                 : n.category === 'TICKET'
                 ? 'TICKET'
@@ -218,6 +233,18 @@ export function usePulseStream({
       'NOTIFICATION_READ_ALL',
       'CONVERSATION_READ_UPDATED',
       'CONTROL_CENTER_BADGE_UPDATED',
+      'AI_SUPERVISION_UPDATED',
+      'AI_HANDOFF_PROPOSED',
+      'AI_HANDOFF_ACCEPTED',
+      'AI_HANDOFF_DECLINED',
+      'AI_HUMAN_TAKEOVER',
+      'TICKET_CREATED',
+      'TICKET_UPDATED',
+      'TICKET_STATUS_CHANGED',
+      'TICKET_PRIORITY_CHANGED',
+      'TICKET_ASSIGNED',
+      'TICKET_REASSIGNED',
+      'TICKET_SHARED',
     ];
     subscribedEventNames.forEach((evtName) => {
       es.addEventListener(evtName, (e: MessageEvent) => {

@@ -74,6 +74,9 @@ async function dispatchTransactionalEmail({
   to,
   subject,
   text,
+  html = null,
+  attachments = null,
+  replyTo = null,
   logTag = "EMAIL",
   allowSimulations = [],
   testSuccessData = { simulated: true },
@@ -155,6 +158,9 @@ async function dispatchTransactionalEmail({
         to: [to],
         subject,
         text,
+        ...(html ? { html } : {}),
+        ...(replyTo ? { reply_to: replyTo } : {}),
+        ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {}),
       }
     : {
         to,
@@ -310,6 +316,325 @@ export async function sendNotificationAlertEmail({
     subject,
     text: textLines.join("\n"),
     logTag: "NotificationAlert",
+  });
+}
+
+function escapeHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatEmailAddressLine(address, city) {
+  const a = String(address || "").trim();
+  const c = String(city || "").trim();
+  if (!a) return c;
+  if (!c || a.toLowerCase().includes(c.toLowerCase())) return a;
+  return `${a}, ${c}`;
+}
+
+/**
+ * Sends a rich, SaaS-grade HTML + plain-text customer ticket email via Resend
+ * with structured ticket card, inline CID QR code PNG, agency block, and optional 1-click CSAT rating bar.
+ */
+export async function sendTicketCustomerEmail({
+  to,
+  subject,
+  companyName = "Service Client",
+  companySupportEmail = null,
+  companySupportPhone = null,
+  companyOpeningHours = null,
+  customerName = "",
+  eventHeadline,
+  introText,
+  ticketReference,
+  ticketTitle,
+  statusLabel,
+  handlingModeLabel,
+  openedAtLabel = null,
+  highlightLabel = null,
+  highlightText = null,
+  deadlineText = null,
+  agency = null,
+  trackingUrl = null,
+  ctaLabel = "Suivre mon dossier",
+  qrPngBuffer = null,
+  showCsatBlock = false,
+  plainTextLines = [],
+}) {
+  if (!to || !subject) {
+    return { success: false, status: 400, temporary: false, error: "Paramètres email ticket incomplets." };
+  }
+
+  const safeCompany = escapeHtml(companyName);
+  const safeGreeting = escapeHtml(customerName ? `Bonjour ${customerName},` : "Bonjour,");
+  const initials = escapeHtml(
+    String(companyName || "Z")
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((s) => s[0]?.toUpperCase())
+      .join("") || "Z"
+  );
+
+  const hasQr = Boolean(qrPngBuffer && Buffer.isBuffer(qrPngBuffer) && qrPngBuffer.length > 0);
+  const attachments = hasQr
+    ? [
+        {
+          filename: `qr-${String(ticketReference || "dossier").replace(/[^a-zA-Z0-9_-]/g, "")}.png`,
+          content: qrPngBuffer.toString("base64"),
+          content_id: "ticket-qr",
+        },
+      ]
+    : [];
+
+  const agencyAddress = agency ? formatEmailAddressLine(agency.address, agency.city) : "";
+  const agencyBlockHtml = agency
+    ? `
+      <tr>
+        <td style="padding:16px 0 0 0;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#FAFAF8;border:1px solid #E5E4DF;border-radius:10px;">
+            <tr>
+              <td style="padding:16px 18px;">
+                <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#6B7280;margin-bottom:4px;">Agence prévue</div>
+                <div style="font-size:14px;font-weight:700;color:#0D1B3D;margin-bottom:4px;">${escapeHtml(agency.name)}</div>
+                ${agencyAddress ? `<div style="font-size:13px;color:#4B5563;line-height:1.5;">${escapeHtml(agencyAddress)}</div>` : ""}
+                ${agency.openingHours ? `<div style="font-size:12px;color:#6B7280;margin-top:4px;">Horaires : ${escapeHtml(agency.openingHours)}</div>` : ""}
+                ${agency.phone ? `<div style="font-size:12px;color:#4B5563;margin-top:2px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">Tél. ${escapeHtml(agency.phone)}</div>` : ""}
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>`
+    : "";
+
+  const highlightBlockHtml = highlightText
+    ? `
+      <tr>
+        <td style="padding:16px 0 0 0;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#FAFAF8;border-left:3px solid #0D1B3D;border-top:1px solid #E5E4DF;border-right:1px solid #E5E4DF;border-bottom:1px solid #E5E4DF;border-radius:8px;">
+            <tr>
+              <td style="padding:14px 16px;">
+                ${highlightLabel ? `<div style="font-size:10px;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:#6B7280;margin-bottom:6px;">${escapeHtml(highlightLabel)}</div>` : ""}
+                <div style="font-size:14px;color:#0D1B3D;line-height:1.55;white-space:pre-line;">${escapeHtml(highlightText)}</div>
+                ${deadlineText ? `<div style="font-size:12px;color:#4B5563;margin-top:10px;">Sans retour de votre part, clôture automatique prévue le <strong style="color:#0D1B3D;">${escapeHtml(deadlineText)}</strong>.</div>` : ""}
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>`
+    : "";
+
+  const qrBlockHtml = hasQr
+    ? `
+      <tr>
+        <td style="padding:20px 0 0 0;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px dashed #D8D6CE;">
+            <tr>
+              <td align="center" style="padding:20px 16px 4px 16px;">
+                <div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#6B7280;margin-bottom:10px;">Pass QR d'accueil &amp; référence dossier</div>
+                <div style="display:inline-block;padding:10px;background-color:#FFFFFF;border:1px solid #E5E4DF;border-radius:12px;">
+                  <img src="cid:ticket-qr" width="144" height="144" alt="QR code du dossier ${escapeHtml(ticketReference)}" style="display:block;width:144px;height:144px;border:0;" />
+                </div>
+                <div style="margin-top:10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;font-weight:700;color:#0D1B3D;letter-spacing:0.04em;">${escapeHtml(ticketReference)}</div>
+                <div style="margin-top:4px;font-size:12px;color:#6B7280;line-height:1.45;max-width:380px;">Présentez ce QR code ou votre référence en agence ou en ligne pour reprendre votre dossier sans tout réexpliquer.</div>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>`
+    : "";
+
+  const buildRateUrl = (score) => {
+    if (!trackingUrl) return "#";
+    const sep = trackingUrl.includes("?") ? "&" : "?";
+    return `${trackingUrl}${sep}rate=${score}#satisfaction`;
+  };
+
+  const csatBlockHtml =
+    showCsatBlock && trackingUrl
+      ? `
+      <tr>
+        <td style="padding:22px 0 0 0;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#FAFAF8;border:1px solid #D8D6CE;border-radius:12px;">
+            <tr>
+              <td align="center" style="padding:20px 18px;">
+                <div style="font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#6B7280;margin-bottom:6px;">Votre avis compte</div>
+                <div style="font-size:15px;font-weight:700;color:#0D1B3D;margin-bottom:6px;">Comment évaluez-vous la prise en charge ?</div>
+                <div style="font-size:12px;color:#6B7280;margin-bottom:14px;">Cliquez sur une note (1 clic suffit — aucun compte requis)</div>
+                <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 auto;">
+                  <tr>
+                    ${[1, 2, 3, 4, 5]
+                      .map(
+                        (n) => `
+                      <td style="padding:0 4px;">
+                        <a href="${escapeHtml(buildRateUrl(n))}" style="display:inline-block;width:42px;height:42px;line-height:42px;text-align:center;border-radius:10px;background-color:#FFFFFF;border:1px solid #D8D6CE;color:#0D1B3D;font-size:15px;font-weight:700;text-decoration:none;">${n}</a>
+                      </td>`
+                      )
+                      .join("")}
+                  </tr>
+                </table>
+                <table role="presentation" width="250" cellpadding="0" cellspacing="0" style="margin:8px auto 0 auto;">
+                  <tr>
+                    <td align="left" style="font-size:11px;color:#6B7280;">Insatisfait</td>
+                    <td align="right" style="font-size:11px;color:#6B7280;">Très satisfait</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>`
+      : "";
+
+  const ctaBlockHtml = trackingUrl
+    ? `
+      <tr>
+        <td align="center" style="padding:24px 0 4px 0;">
+          <a href="${escapeHtml(trackingUrl)}" style="display:inline-block;background-color:#0D1B3D;color:#FFFFFF;font-size:14px;font-weight:600;text-decoration:none;padding:12px 26px;border-radius:10px;">${escapeHtml(ctaLabel)}</a>
+        </td>
+      </tr>`
+    : "";
+
+  const contactBits = [
+    companySupportPhone ? `Tél. ${escapeHtml(companySupportPhone)}` : null,
+    companySupportEmail ? escapeHtml(companySupportEmail) : null,
+    companyOpeningHours ? escapeHtml(companyOpeningHours) : null,
+  ].filter(Boolean);
+
+  const html = `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F5F4F0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0D1B3D;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#F5F4F0;padding:28px 14px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;background-color:#FFFFFF;border:1px solid #E5E4DF;border-radius:14px;overflow:hidden;">
+          <!-- Header -->
+          <tr>
+            <td style="padding:20px 26px;border-bottom:1px solid #ECEBE6;background-color:#FFFFFF;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td width="40" valign="middle">
+                    <div style="width:36px;height:36px;line-height:36px;text-align:center;border-radius:9px;background-color:#0D1B3D;color:#FFFFFF;font-size:13px;font-weight:700;">${initials}</div>
+                  </td>
+                  <td valign="middle" style="padding-left:12px;">
+                    <div style="font-size:15px;font-weight:700;color:#0D1B3D;line-height:1.2;">${safeCompany}</div>
+                    <div style="font-size:12px;color:#6B7280;margin-top:2px;">Espace de suivi client</div>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:#F5F4F0;border:1px solid #E5E4DF;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;font-weight:700;color:#0D1B3D;">${escapeHtml(ticketReference)}</span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Body -->
+          <tr>
+            <td style="padding:26px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td style="font-size:14px;color:#4B5563;padding-bottom:6px;">${safeGreeting}</td>
+                </tr>
+                <tr>
+                  <td style="font-size:20px;font-weight:700;color:#0D1B3D;line-height:1.3;padding-bottom:10px;">${escapeHtml(eventHeadline)}</td>
+                </tr>
+                <tr>
+                  <td style="font-size:14px;color:#374151;line-height:1.6;padding-bottom:18px;">${escapeHtml(introText)}</td>
+                </tr>
+
+                <!-- Ticket Summary Card -->
+                <tr>
+                  <td>
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#FAFAF8;border:1px solid #E5E4DF;border-radius:10px;">
+                      <tr>
+                        <td style="padding:16px 18px;">
+                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                            <tr>
+                              <td valign="top">
+                                <div style="font-size:10px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#6B7280;margin-bottom:4px;">Objet du dossier</div>
+                                <div style="font-size:15px;font-weight:700;color:#0D1B3D;line-height:1.35;">${escapeHtml(ticketTitle)}</div>
+                              </td>
+                              <td align="right" valign="top" style="padding-left:12px;white-space:nowrap;">
+                                <span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:#0D1B3D;color:#FFFFFF;font-size:11px;font-weight:600;">${escapeHtml(statusLabel)}</span>
+                              </td>
+                            </tr>
+                          </table>
+                          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;padding-top:12px;border-top:1px solid #ECEBE6;">
+                            <tr>
+                              <td style="font-size:12px;color:#6B7280;">
+                                Mode : <strong style="color:#0D1B3D;">${escapeHtml(handlingModeLabel)}</strong>
+                                ${openedAtLabel ? ` &nbsp;·&nbsp; Ouvert le <strong style="color:#0D1B3D;">${escapeHtml(openedAtLabel)}</strong>` : ""}
+                              </td>
+                            </tr>
+                          </table>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+
+                ${highlightBlockHtml}
+                ${agencyBlockHtml}
+                ${csatBlockHtml}
+                ${ctaBlockHtml}
+                ${qrBlockHtml}
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:18px 26px;background-color:#FAFAF8;border-top:1px solid #ECEBE6;font-size:12px;color:#6B7280;line-height:1.5;">
+              <div style="font-weight:600;color:#0D1B3D;margin-bottom:2px;">${safeCompany}</div>
+              ${contactBits.length > 0 ? `<div>${contactBits.join(" · ")}</div>` : ""}
+              <div style="margin-top:6px;font-size:11px;color:#9CA3AF;">Lien personnel sécurisé · Aucune création de compte requise · Propulsé par Zalisk</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const textBody = [
+    customerName ? `Bonjour ${customerName},` : "Bonjour,",
+    "",
+    eventHeadline,
+    introText,
+    "",
+    `Référence : ${ticketReference}`,
+    `Objet : ${ticketTitle}`,
+    `Statut : ${statusLabel}`,
+    `Mode de traitement : ${handlingModeLabel}`,
+    ...(plainTextLines || []),
+    ...(trackingUrl ? ["", `${ctaLabel} : ${trackingUrl}`] : []),
+    ...(showCsatBlock && trackingUrl
+      ? ["", `Évaluer la prise en charge (1 à 5) : ${trackingUrl}#satisfaction`]
+      : []),
+    "",
+    `— ${companyName}`,
+  ]
+    .filter((l) => l !== null && l !== undefined)
+    .join("\n");
+
+  return dispatchTransactionalEmail({
+    to,
+    subject,
+    text: textBody,
+    html,
+    attachments,
+    replyTo: companySupportEmail || undefined,
+    logTag: "TicketCustomerEmail",
   });
 }
 

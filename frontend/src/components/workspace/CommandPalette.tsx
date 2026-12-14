@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Search,
-  LayoutDashboard,
   MessageSquare,
   Ticket,
   Users,
@@ -13,7 +12,6 @@ import {
   Building2,
   Cpu,
   BookOpen,
-  MessageCircle,
   BarChart3,
   Settings,
   CreditCard,
@@ -39,7 +37,6 @@ export const CommandPalette = () => {
   const { commandPaletteOpen, setCommandPaletteOpen, userRole, canViewTeamActivity } = useWorkspace();
   const isAgent = userRole === "AGENT";
   const canManageBilling = !isAgent && (userRole === "OWNER" || userRole === "ADMIN");
-  const canManageChannels = !isAgent && (userRole === "OWNER" || userRole === "ADMIN");
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -62,18 +59,10 @@ export const CommandPalette = () => {
   const items: CommandItem[] = [
     // Navigation commune / adaptée au rôle
     {
-      id: "nav-dash",
-      category: "Navigation",
-      title: "Vue d'ensemble",
-      subtitle: "Métriques clés et demandes en cours",
-      icon: <LayoutDashboard className="w-4 h-4 text-[#0D1B3D]" />,
-      path: "/app",
-    },
-    {
       id: "nav-conv",
       category: "Navigation",
       title: isAgent ? "Mes conversations" : "Conversations",
-      subtitle: isAgent ? "Échanges SAV qui vous sont confiés" : "Demandes issues de votre page publique",
+      subtitle: isAgent ? "Échanges SAV qui vous sont confiés" : "Boîte de réception unifiée, Pulse et Copilote IA",
       icon: <MessageSquare className="w-4 h-4 text-[#0D1B3D]" />,
       path: "/app/conversations",
     },
@@ -166,18 +155,6 @@ export const CommandPalette = () => {
             path: "/app/settings",
           },
         ]),
-    ...(canManageChannels
-      ? [
-          {
-            id: "nav-wa",
-            category: "Navigation" as const,
-            title: "Canal WhatsApp",
-            subtitle: "Paramètres de synchronisation Meta",
-            icon: <MessageCircle className="w-4 h-4 text-emerald-500" />,
-            path: "/app/whatsapp",
-          },
-        ]
-      : []),
     ...(canManageBilling
       ? [
           {
@@ -185,7 +162,7 @@ export const CommandPalette = () => {
             category: "Navigation" as const,
             title: "Abonnement & Facturation",
             subtitle: "Forfaits, quotas et renouvellement SasPay",
-            icon: <CreditCard className="w-4 h-4 text-indigo-600" />,
+            icon: <CreditCard className="w-4 h-4 text-[#0D1B3D]" />,
             path: "/app/billing",
           },
         ]

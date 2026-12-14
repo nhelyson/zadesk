@@ -1,38 +1,54 @@
 'use client';
 
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
-import * as THREE from 'three';
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import gsap from 'gsap';
+import { useReducedMotion } from 'motion/react';
 import { AgentConversationItem } from '@/types/workspace';
 import {
   ZoomIn,
   ZoomOut,
   Maximize2,
-  RotateCw,
+  LocateFixed,
   Volume2,
   VolumeX,
-  ArrowUpRight,
   Search,
+  RotateCcw,
+  X,
+  RefreshCw,
   MessageSquare,
+  List,
+  Layers,
+  UserCheck,
+  Sparkles,
+  Lock,
+  FolderKanban,
+  Link2,
+  Calendar,
+  SlidersHorizontal,
+  Archive,
+  Flame,
+  CheckCircle2,
 } from 'lucide-react';
 import { pulseAudio } from '@/lib/pulseAudio';
-import { StatusPill } from '@/components/workspace/design-system';
-import {
-  computeConstellation3DLayout,
-  computeBoundingCamera3D,
-  Constellation3DConnection,
-  ConstellationZone,
-  Previous3DLayoutMemory,
-} from './pulseLayout3D';
 import {
   getConversationPreview,
-  getLatestConversationMessage,
+  getConversationLastTimestamp,
   matchesConversationFilter,
   matchesConversationSearch,
+  matchesTicketFilter,
+  matchesTicketSearch,
   formatRelativeTimeFr,
-  formatClockTimeFr,
 } from './pulseState';
+import {
+  computePulseSpatialLayout,
+  PulseContextMode,
+  PulseTeamMember,
+  PulseTicketItem,
+  SpatialAgentAnchor,
+  SpatialConversationNode,
+  SpatialTicketNode,
+  PULSE_WORLD_WIDTH,
+  PULSE_WORLD_HEIGHT,
+} from './pulseSpatialLayout';
 
 export interface PulseCanvasMessageEvent {
   eventId?: string;
@@ -48,1651 +64,2412 @@ export interface PulseCanvasNewNodeEvent {
   timestamp: number;
 }
 
-interface PulseConstellationCanvasProps {
+export interface PulseCanvasTicketEvent {
+  eventId?: string;
+  ticketId: string;
+  timestamp: number;
+}
+
+export interface PulseConstellationCanvasProps {
+  pulseContext?: PulseContextMode;
+  currentUserId?: string | null;
+  currentUserDisplayName?: string | null;
+  myPresence?: string;
+  myAvailability?: 'AVAILABLE' | 'BUSY' | 'DND';
+  onUpdateMyAvailability?: (next: 'AVAILABLE' | 'BUSY' | 'DND') => Promise<void>;
+  availabilityBusy?: boolean;
   conversations: AgentConversationItem[];
+  tickets?: PulseTicketItem[];
+  teamMembers?: PulseTeamMember[];
   unreadCounts?: Record<string, number>;
   typingMap?: Record<string, boolean>;
   activeConversationId: string | null;
+  activeTicketId?: string | null;
   onSelectConversation: (id: string) => void;
+  onSelectTicket?: (ticketNode: SpatialTicketNode) => void;
   onOpenConversation?: (id: string) => void;
+  onOpenConversationCopilot?: (id: string) => void;
+  onAssignConversation?: (
+    conversationId: string,
+    newAgentId: string | null
+  ) => Promise<{ ok: boolean; error?: string }>;
+  isSupervisor?: boolean;
   pulseEvent?: PulseCanvasMessageEvent | null;
   newNodeEvent?: PulseCanvasNewNodeEvent | null;
+  ticketPulseEvent?: PulseCanvasTicketEvent | null;
   searchTerm?: string;
   onSearchTermChange?: (value: string) => void;
   statusFilter?: string;
   onStatusFilterChange?: (value: string) => void;
+  convScope?: 'default' | 'mine' | 'shared' | 'unassigned' | 'ai';
+  onConvScopeChange?: (val: 'default' | 'mine' | 'shared' | 'unassigned' | 'ai') => void;
   isDrawerOpen?: boolean;
   onResetFilters?: () => void;
 }
 
-interface NodeVisualObjects {
-  id: string;
-  zone: ConstellationZone;
-  group: THREE.Group;
-  targetPos: THREE.Vector3;
-  coreMesh: THREE.Mesh;
-  coreMat: THREE.MeshLambertMaterial;
-  rimMesh: THREE.Mesh;
-  rimMat: THREE.MeshBasicMaterial;
-  haloSprite: THREE.Sprite;
-  haloMat: THREE.SpriteMaterial;
-  shockwaveMesh: THREE.Mesh;
-  shockwaveMat: THREE.MeshBasicMaterial;
-  echoMesh: THREE.Mesh;
-  echoMat: THREE.MeshBasicMaterial;
-  selectionRing: THREE.Mesh;
-  selectionRingMat: THREE.MeshBasicMaterial;
-  targetScaleFactor: number;
-  birthScale: number;
-  exitProgress: number;
-  isExiting: boolean;
-  pulseBoost: number;
-  activityBurst: number;
-  lastActivityAtMs: number;
-  neighborShimmer: number;
-}
+type ZoomTier = 'far' | 'medium' | 'close';
 
-interface ConnectionVisualObjects {
-  id: string;
-  fromId: string;
-  toId: string;
-  kind: Constellation3DConnection['kind'];
-  curve: THREE.QuadraticBezierCurve3;
-  line: THREE.Line;
-  lineMat: THREE.LineBasicMaterial;
-  baseOpacity: number;
-  waveHighlight: number;
-  ambientParticles: Array<{
-    sprite: THREE.Sprite;
-    progress: number;
-    speed: number;
-  }>;
-}
-
-interface SignalWave {
-  curve: THREE.QuadraticBezierCurve3;
-  sprite: THREE.Sprite;
-  spriteMat: THREE.SpriteMaterial;
-  toId: string;
-  connId: string;
-  progress: number;
-  speed: number;
-  reverse: boolean;
-}
-
-interface ProjectedLabelItem {
-  id: string;
+interface DraggingNodeState {
+  conversationId: string;
   customerName: string;
-  unreadCount: number;
-  x: number;
-  y: number;
-  depthScale: number;
-  isSelected: boolean;
-  isSearchMatch: boolean;
-  isTyping?: boolean;
+  currentAssignedAgentId: string | null;
+  pointerX: number;
+  pointerY: number;
+  startX: number;
+  startY: number;
+  committed: boolean;
+  hoverTargetId: string | 'UNASSIGN' | null;
 }
 
-interface HoveredNodeSnapshot {
-  id: string;
-  customerName: string;
-  category: string;
-  status: string;
-  unreadCount: number;
-  lastMessage: string;
-  lastMessageAt?: string;
-  ticketRef?: string;
+const MIN_ZOOM = 0.45;
+const MAX_ZOOM = 1.65;
+
+function getZoomTier(zoom: number): ZoomTier {
+  if (zoom < 0.72) return 'far';
+  if (zoom < 1.12) return 'medium';
+  return 'close';
 }
 
-/**
- * Refined administrative Zalisk palette:
- * - Matte porcelain / subtle status-tinted nodes instead of glossy arcade spheres
- * - Midnight Navy selection, Emerald strictly reserved for live unread/signal
- */
-function getNodePalette(status: string, unreadCount: number, isSelected: boolean): {
-  core: number;
-  emissive: number;
-  rim: number;
-  halo: number;
+function getReadinessDotClass(readiness: SpatialAgentAnchor['readiness']): string {
+  switch (readiness) {
+    case 'READY':
+      return 'bg-[#047857]';
+    case 'BUSY_OR_FULL':
+      return 'bg-amber-500';
+    case 'AWAY':
+      return 'bg-slate-400';
+    default:
+      return 'bg-[#D1D1CA]';
+  }
+}
+
+function getTicketStatusShortLabel(status: string): string {
+  switch (String(status || '').toUpperCase()) {
+    case 'PENDING_ASSIGNMENT':
+      return "Attente d'affectation";
+    case 'OPEN':
+      return 'Ouvert';
+    case 'IN_PROGRESS':
+      return 'En cours';
+    case 'WAITING_CUSTOMER':
+      return 'Attente client';
+    case 'RESOLVED':
+      return 'Résolu';
+    case 'CLOSED':
+      return 'Clôturé';
+    default:
+      return status || 'Ouvert';
+  }
+}
+
+function getTicketPriorityAccent(priority: string): {
+  rail: string;
+  dot: string;
+  label: string;
+  text: string;
 } {
-  if (isSelected) {
-    return {
-      core: 0x0d1b3d, // Midnight Navy
-      emissive: 0x09132b,
-      rim: 0x0d1b3d,
-      halo: 0x0d1b3d,
-    };
+  switch (String(priority || '').toUpperCase()) {
+    case 'URGENT':
+      return {
+        rail: 'border-l-[3px] border-l-rose-600',
+        dot: 'bg-rose-600',
+        label: 'Urgent',
+        text: 'text-rose-700',
+      };
+    case 'HIGH':
+      return {
+        rail: 'border-l-[3px] border-l-amber-500',
+        dot: 'bg-amber-500',
+        label: 'Élevé',
+        text: 'text-amber-700',
+      };
+    case 'LOW':
+      return {
+        rail: 'border-l-[3px] border-l-slate-300',
+        dot: 'bg-slate-400',
+        label: 'Bas',
+        text: 'text-slate-500',
+      };
+    default:
+      return {
+        rail: 'border-l-[3px] border-l-[#0D1B3D]',
+        dot: 'bg-[#0D1B3D]',
+        label: 'Moyen',
+        text: 'text-[#0D1B3D]',
+      };
   }
-  if (status === 'RESOLVED' || status === 'CLOSED') {
-    return {
-      core: 0xf4f7f5, // Soft sage-white porcelain
-      emissive: 0x000000,
-      rim: 0x15803d, // Forest Green
-      halo: 0x15803d,
-    };
-  }
-  if (unreadCount > 0) {
-    return {
-      core: 0xf0fdf4, // Crisp emerald-tinted white
-      emissive: 0x064e3b,
-      rim: 0x22c55e, // Live Emerald signal
-      halo: 0x22c55e,
-    };
-  }
-  if (status === 'OPEN' || status === 'WAITING_ASSIGNMENT') {
-    return {
-      core: 0xfffbeb, // Warm ivory
-      emissive: 0x000000,
-      rim: 0xd97706, // Amber
-      halo: 0xd97706,
-    };
-  }
-  if (status === 'WAITING_CUSTOMER') {
-    return {
-      core: 0xf8fafc, // Slate porcelain
-      emissive: 0x000000,
-      rim: 0x64748b, // Slate
-      halo: 0x94a3b8,
-    };
-  }
-  return {
-    core: 0xffffff, // Pure architectural card white
-    emissive: 0x000000,
-    rim: 0x1e3a8a, // Deep Sapphire / Navy
-    halo: 0x94a3b8,
-  };
-}
-
-function getEdgeStyle(conn: Constellation3DConnection): {
-  lineHex: number;
-  particleHex: number;
-  baseOpacity: number;
-} {
-  if (conn.kind === 'ticket') {
-    return { lineHex: 0x0d1b3d, particleHex: 0x22c55e, baseOpacity: 0.34 };
-  }
-  if (conn.kind === 'customer') {
-    return { lineHex: 0xd97706, particleHex: 0xd97706, baseOpacity: 0.32 };
-  }
-  if (conn.zone === 'priority') {
-    return { lineHex: 0x15803d, particleHex: 0x22c55e, baseOpacity: 0.24 };
-  }
-  if (conn.zone === 'active') {
-    return { lineHex: 0x475569, particleHex: 0x0d1b3d, baseOpacity: 0.18 };
-  }
-  return { lineHex: 0x94a3b8, particleHex: 0x64748b, baseOpacity: 0.14 };
-}
-
-function getTargetScaleFactor(status: string, unreadCount: number, isSelected: boolean): number {
-  if (isSelected) return 1.2;
-  if (status === 'RESOLVED' || status === 'CLOSED') return 0.72;
-  if (unreadCount > 0) return 1.08;
-  return 0.92;
-}
-
-function createLightHaloTexture(): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 0.88)');
-  grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.42)');
-  grad.addColorStop(0.68, 'rgba(255, 255, 255, 0.10)');
-  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createCrispDotTexture(): THREE.CanvasTexture {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-  grad.addColorStop(0.55, 'rgba(255, 255, 255, 0.9)');
-  grad.addColorStop(0.82, 'rgba(255, 255, 255, 0.25)');
-  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function createCurvedEdge(
-  p1: THREE.Vector3,
-  p2: THREE.Vector3,
-  seedIdx: number
-): THREE.QuadraticBezierCurve3 {
-  const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
-  const dir = new THREE.Vector3().subVectors(p2, p1);
-  const dist = dir.length();
-  const up = new THREE.Vector3(0, 1, 0);
-  const side = new THREE.Vector3().crossVectors(dir, up);
-  if (side.lengthSq() < 0.001) side.set(1, 0, 0);
-  side.normalize();
-
-  const arch = Math.max(0.75, dist * 0.16);
-  const sway = (seedIdx % 2 === 0 ? 1 : -1) * dist * 0.07;
-  const control = mid
-    .clone()
-    .add(new THREE.Vector3(0, arch * 0.65, 0))
-    .add(side.multiplyScalar(sway));
-
-  return new THREE.QuadraticBezierCurve3(p1, control, p2);
 }
 
 export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> = ({
+  pulseContext = 'workspace',
+  currentUserId = null,
+  currentUserDisplayName = null,
+  myPresence = 'ONLINE',
+  myAvailability = 'AVAILABLE',
+  onUpdateMyAvailability,
+  availabilityBusy = false,
   conversations,
+  tickets = [],
+  teamMembers = [],
   unreadCounts = {},
   typingMap = {},
   activeConversationId,
+  activeTicketId = null,
   onSelectConversation,
+  onSelectTicket,
   onOpenConversation,
-  pulseEvent,
-  newNodeEvent,
+  onOpenConversationCopilot,
+  onAssignConversation,
+  isSupervisor = false,
+  pulseEvent = null,
+  newNodeEvent = null,
+  ticketPulseEvent = null,
   searchTerm = '',
   onSearchTermChange,
   statusFilter = 'ALL',
   onStatusFilterChange,
+  convScope = 'default',
+  onConvScopeChange,
   isDrawerOpen = false,
   onResetFilters,
 }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const sceneRef = useRef<THREE.Scene | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
+  const prefersReducedMotion = useReducedMotion();
+  const isAgentContext = pulseContext === 'agent';
+  const canDragAssign = !isAgentContext && isSupervisor && Boolean(onAssignConversation);
 
-  const nodesGroupRef = useRef<THREE.Group | null>(null);
-  const edgesGroupRef = useRef<THREE.Group | null>(null);
-  const wavesGroupRef = useRef<THREE.Group | null>(null);
-  const haloTexRef = useRef<THREE.CanvasTexture | null>(null);
-  const dotTexRef = useRef<THREE.CanvasTexture | null>(null);
+  // Local Pulse-specific filters (isolated per context mode)
+  const [entityFilter, setEntityFilter] = useState<'ALL' | 'CONVERSATIONS' | 'TICKETS'>('ALL');
+  const [priorityFilter, setPriorityFilter] = useState<'ALL' | 'PRIORITY' | 'NORMAL'>('ALL');
+  const [activityFilter, setActivityFilter] = useState<'ALL' | 'RECENT'>('ALL');
+  const [selectedAgentFilterId, setSelectedAgentFilterId] = useState<string>('ALL');
+  const [showCompleted, setShowCompleted] = useState<boolean>(false);
+  const [filtersExpanded, setFiltersExpanded] = useState<boolean>(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [mobileListMode, setMobileListMode] = useState(false);
 
-  const nodeVisualsRef = useRef<Map<string, NodeVisualObjects>>(new Map());
-  const connVisualsRef = useRef<Map<string, ConnectionVisualObjects>>(new Map());
-  const signalWavesRef = useRef<SignalWave[]>([]);
-  const hitMeshesRef = useRef<THREE.Mesh[]>([]);
-  const layoutMemoryRef = useRef<Previous3DLayoutMemory>({ nodes: new Map() });
-  const convMapRef = useRef<Map<string, AgentConversationItem>>(new Map());
-  const unreadRef = useRef<Record<string, number>>(unreadCounts);
-  unreadRef.current = unreadCounts;
-  const typingMapRef = useRef<Record<string, boolean>>(typingMap);
-  typingMapRef.current = typingMap;
+  // Focus / hover / real-time event ripples
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredTicketId, setHoveredTicketId] = useState<string | null>(null);
+  const [hoveredAgentId, setHoveredAgentId] = useState<string | null>(null);
+  const [rippleByConvId, setRippleByConvId] = useState<Record<string, number>>({});
+  const [rippleByTicketId, setRippleByTicketId] = useState<Record<string, number>>({});
+  const [audioMuted, setAudioMuted] = useState<boolean>(() => !pulseAudio.isEnabled());
 
-  const activeConvIdRef = useRef<string | null>(activeConversationId);
-  activeConvIdRef.current = activeConversationId;
-  const searchTermRef = useRef<string>(searchTerm);
-  searchTermRef.current = searchTerm;
-  const statusFilterRef = useRef<string>(statusFilter);
-  statusFilterRef.current = statusFilter;
-  const onSelectRef = useRef(onSelectConversation);
-  onSelectRef.current = onSelectConversation;
-  const onOpenRef = useRef(onOpenConversation);
-  onOpenRef.current = onOpenConversation;
+  // Drag-and-drop assignment state (Workspace supervision only)
+  const [dragState, setDragState] = useState<DraggingNodeState | null>(null);
+  const [assigningConvId, setAssigningConvId] = useState<string | null>(null);
+  const [assignToast, setAssignToast] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null
+  );
+  const agentDropRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const unassignedDropRef = useRef<HTMLDivElement | null>(null);
 
-  const hoveredIdRef = useRef<string | null>(null);
-  const prevActiveIdRef = useRef<string | null>(null);
-  const hasInitialFitRef = useRef(false);
+  // Viewport Pan & Zoom
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 1200, h: 720 });
+  const [zoom, setZoom] = useState<number>(0.88);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [initializedForContext, setInitializedForContext] = useState<PulseContextMode | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
+  const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
 
-  // Deduplication + pending queues for SSE events arriving before conversation sync
-  const handledEventIdsRef = useRef<Set<string>>(new Set());
-  const pendingPulseRef = useRef<Map<string, PulseCanvasMessageEvent>>(new Map());
-  const pendingBirthRef = useRef<Set<string>>(new Set());
+  // Periodic minute tick for waiting times
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
-  // Calm & predictable by default: no dizzying auto-rotation unless explicitly enabled
-  const [autoRotate, setAutoRotate] = useState(false);
-  const autoRotateRef = useRef(false);
-  autoRotateRef.current = autoRotate;
+  // Reset local context-only filters cleanly when switching between Workspace & Agent contexts
+  useEffect(() => {
+    setEntityFilter('ALL');
+    setPriorityFilter('ALL');
+    setActivityFilter('ALL');
+    setSelectedAgentFilterId('ALL');
+    setShowCompleted(false);
+    setFiltersExpanded(false);
+    setHoveredAgentId(null);
+    setHoveredTicketId(null);
+    setDragState(null);
+    setInitializedForContext(null);
+  }, [pulseContext]);
 
-  const [soundEnabled, setSoundEnabled] = useState(pulseAudio.isEnabled());
-  const [hoveredSnapshot, setHoveredSnapshot] = useState<HoveredNodeSnapshot | null>(null);
-  const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
-  const [projectedLabels, setProjectedLabels] = useState<ProjectedLabelItem[]>([]);
-  const [webglError, setWebglError] = useState(false);
+  // Keyboard shortcuts: '/' opens search & filter island, 'Escape' closes it
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTypingField =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+      if (e.key === '/' && !isTypingField && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setFiltersExpanded(true);
+        setTimeout(() => searchInputRef.current?.focus(), 40);
+      } else if (e.key === 'Escape' && filtersExpanded) {
+        setFiltersExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [filtersExpanded]);
 
-  const toggleSound = () => {
-    const next = !soundEnabled;
-    setSoundEnabled(next);
-    pulseAudio.setEnabled(next);
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ w: rect.width, h: rect.height });
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!assignToast) return;
+    const t = setTimeout(() => setAssignToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [assignToast]);
+
+  // One-shot calm ripple + optional audio cue on real-time message / new conversation
+  useEffect(() => {
+    const cid = pulseEvent?.conversationId || newNodeEvent?.conversationId;
+    if (!cid) return;
+    const stamp = Date.now();
+    setRippleByConvId((prev) => ({ ...prev, [cid]: stamp }));
+    if (pulseEvent?.isClientMessage) {
+      pulseAudio.playMessagePulse();
+    } else if (newNodeEvent?.conversationId) {
+      pulseAudio.playNewNodeChime();
+    }
+    const timer = setTimeout(() => {
+      setRippleByConvId((prev) => {
+        if (prev[cid] !== stamp) return prev;
+        const next = { ...prev };
+        delete next[cid];
+        return next;
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [pulseEvent?.eventId, pulseEvent?.timestamp, newNodeEvent?.eventId, newNodeEvent?.timestamp]);
+
+  // One-shot calm ripple on real-time ticket lifecycle event
+  useEffect(() => {
+    const tid = ticketPulseEvent?.ticketId;
+    if (!tid) return;
+    const stamp = Date.now();
+    setRippleByTicketId((prev) => ({ ...prev, [tid]: stamp }));
+    const timer = setTimeout(() => {
+      setRippleByTicketId((prev) => {
+        if (prev[tid] !== stamp) return prev;
+        const next = { ...prev };
+        delete next[tid];
+        return next;
+      });
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [ticketPulseEvent?.eventId, ticketPulseEvent?.timestamp, ticketPulseEvent?.ticketId]);
+
+  // Compute deterministic layout adapted to active context (Workspace vs Espace Agent)
+  const fullLayout = useMemo(
+    () =>
+      computePulseSpatialLayout({
+        conversations,
+        tickets,
+        teamMembers,
+        unreadCounts,
+        typingMap,
+        mode: pulseContext,
+        currentUserId,
+        currentUserDisplayName,
+        myPresence,
+        myAvailability,
+        nowMs: nowTick,
+      }),
+    [
+      conversations,
+      tickets,
+      teamMembers,
+      unreadCounts,
+      typingMap,
+      pulseContext,
+      currentUserId,
+      currentUserDisplayName,
+      myPresence,
+      myAvailability,
+      nowTick,
+    ]
+  );
+
+  const completedCount = useMemo(() => {
+    const completedConvs = fullLayout.nodes.filter(
+      (n) => n.isResolved || n.conversation.status === 'RESOLVED' || n.conversation.status === 'CLOSED'
+    ).length;
+    const completedTickets = fullLayout.ticketNodes.filter(
+      (t) => t.isResolved || t.ticket.status === 'RESOLVED' || t.ticket.status === 'CLOSED'
+    ).length;
+    return completedConvs + completedTickets;
+  }, [fullLayout.nodes, fullLayout.ticketNodes]);
+
+  const includeCompletedInView =
+    showCompleted || statusFilter === 'RESOLVED' || Boolean(searchTerm.trim());
+
+  // Filter visible conversations without altering deterministic coordinates
+  const visibleNodeIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (entityFilter === 'TICKETS') return ids;
+    const recentThresholdMs = 30 * 60 * 1000;
+
+    for (const node of fullLayout.nodes) {
+      const conv = node.conversation;
+      const isNodeCompleted = node.isResolved || conv.status === 'RESOLVED' || conv.status === 'CLOSED';
+      if (!includeCompletedInView && isNodeCompleted) continue;
+
+      if (statusFilter === 'PENDING_ASSIGNMENT') {
+        if (node.assignedAgentId || node.isResolved) continue;
+      } else if (statusFilter === 'IN_PROGRESS') {
+        continue;
+      } else if (!matchesConversationFilter(conv, unreadCounts[conv.id] || 0, statusFilter)) {
+        continue;
+      }
+      if (!matchesConversationSearch(conv, searchTerm)) continue;
+      if (priorityFilter === 'PRIORITY' && !node.isPriority) continue;
+      if (priorityFilter === 'NORMAL' && node.isPriority) continue;
+
+      if (activityFilter === 'RECENT') {
+        const lastTs = getConversationLastTimestamp(conv);
+        const isLive = node.isTyping || node.unreadCount > 0 || Boolean(rippleByConvId[node.id]);
+        if (!isLive && nowTick - lastTs > recentThresholdMs) continue;
+      }
+
+      if (!isAgentContext) {
+        if (selectedAgentFilterId === 'UNASSIGNED') {
+          if (node.assignedAgentId) continue;
+        } else if (selectedAgentFilterId !== 'ALL') {
+          const matchesAssigned = node.assignedAgentId === selectedAgentFilterId;
+          const matchesShared = node.sharedAgentIds.includes(selectedAgentFilterId);
+          if (!matchesAssigned && !matchesShared) continue;
+        }
+      }
+
+      ids.add(node.id);
+    }
+    return ids;
+  }, [
+    entityFilter,
+    fullLayout.nodes,
+    includeCompletedInView,
+    unreadCounts,
+    statusFilter,
+    searchTerm,
+    priorityFilter,
+    activityFilter,
+    rippleByConvId,
+    nowTick,
+    isAgentContext,
+    selectedAgentFilterId,
+  ]);
+
+  // Filter visible tickets on the exact same spatial map
+  const visibleTicketIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (entityFilter === 'CONVERSATIONS') return ids;
+    if (convScope === 'ai') return ids;
+    const recentThresholdMs = 30 * 60 * 1000;
+
+    for (const tNode of fullLayout.ticketNodes) {
+      const ticket = tNode.ticket;
+      const isTicketCompleted =
+        tNode.isResolved || ticket.status === 'RESOLVED' || ticket.status === 'CLOSED';
+      if (!includeCompletedInView && isTicketCompleted) continue;
+
+      if (convScope === 'unassigned' && !tNode.isUnassigned) continue;
+      if (convScope === 'mine' && currentUserId && tNode.assignedAgentId !== currentUserId) continue;
+      if (convScope === 'shared') {
+        if (isAgentContext ? !tNode.isSharedWithMe : tNode.sharedAgentIds.length === 0) continue;
+      }
+
+      if (!matchesTicketFilter(ticket, statusFilter)) continue;
+      if (!matchesTicketSearch(ticket, searchTerm)) continue;
+      if (priorityFilter === 'PRIORITY' && !tNode.isPriority) continue;
+      if (priorityFilter === 'NORMAL' && tNode.isPriority) continue;
+
+      if (activityFilter === 'RECENT') {
+        const refTs = ticket.updatedAt
+          ? new Date(ticket.updatedAt).getTime()
+          : ticket.createdAt
+          ? new Date(ticket.createdAt).getTime()
+          : 0;
+        const isLive = Boolean(rippleByTicketId[tNode.id]);
+        if (!isLive && (!Number.isFinite(refTs) || nowTick - refTs > recentThresholdMs)) continue;
+      }
+
+      if (!isAgentContext) {
+        if (selectedAgentFilterId === 'UNASSIGNED') {
+          if (tNode.assignedAgentId) continue;
+        } else if (selectedAgentFilterId !== 'ALL') {
+          const matchesAssigned = tNode.assignedAgentId === selectedAgentFilterId;
+          const matchesShared = tNode.sharedAgentIds.includes(selectedAgentFilterId);
+          if (!matchesAssigned && !matchesShared) continue;
+        }
+      }
+
+      ids.add(tNode.id);
+    }
+    return ids;
+  }, [
+    entityFilter,
+    convScope,
+    currentUserId,
+    isAgentContext,
+    fullLayout.ticketNodes,
+    includeCompletedInView,
+    statusFilter,
+    searchTerm,
+    priorityFilter,
+    activityFilter,
+    rippleByTicketId,
+    nowTick,
+    selectedAgentFilterId,
+  ]);
+
+  const visibleNodes = useMemo(
+    () => fullLayout.nodes.filter((n) => visibleNodeIds.has(n.id)),
+    [fullLayout.nodes, visibleNodeIds]
+  );
+
+  const visibleTicketNodes = useMemo(
+    () => fullLayout.ticketNodes.filter((t) => visibleTicketIds.has(t.id)),
+    [fullLayout.ticketNodes, visibleTicketIds]
+  );
+
+  const visibleEdges = useMemo(
+    () =>
+      fullLayout.edges.filter((e) => {
+        if (e.kind === 'conversation-ticket') {
+          return Boolean(
+            e.conversationId &&
+              e.ticketId &&
+              visibleNodeIds.has(e.conversationId) &&
+              visibleTicketIds.has(e.ticketId)
+          );
+        }
+        if (e.kind === 'ticket-primary' || e.kind === 'ticket-shared') {
+          return Boolean(e.ticketId && visibleTicketIds.has(e.ticketId));
+        }
+        return Boolean(e.conversationId && visibleNodeIds.has(e.conversationId));
+      }),
+    [fullLayout.edges, visibleNodeIds, visibleTicketIds]
+  );
+
+  // Camera auto-fit helper (includes conversations, tickets, Personal Hub or Team Anchors)
+  const fitAllContent = useCallback(
+    (
+      nodesToFit: SpatialConversationNode[],
+      agentsToFit: SpatialAgentAnchor[],
+      selfAnchor: SpatialAgentAnchor | null,
+      ticketsToFit: SpatialTicketNode[] = []
+    ) => {
+      const vw = Math.max(320, viewportSize.w);
+      const vh = Math.max(320, viewportSize.h);
+      const pts: Array<{ x: number; y: number }> = [
+        ...nodesToFit.map((n) => ({ x: n.x, y: n.y })),
+        ...ticketsToFit.map((t) => ({ x: t.x, y: t.y })),
+        ...agentsToFit.map((a) => ({ x: a.x, y: a.y })),
+        ...(selfAnchor ? [{ x: selfAnchor.x, y: selfAnchor.y }] : []),
+      ];
+
+      if (pts.length === 0) {
+        const defaultZoom = Math.min(
+          0.95,
+          Math.max(0.62, Math.min(vw / PULSE_WORLD_WIDTH, vh / PULSE_WORLD_HEIGHT))
+        );
+        setZoom(Number(defaultZoom.toFixed(2)));
+        setPan({
+          x: (vw - PULSE_WORLD_WIDTH * defaultZoom) / 2,
+          y: (vh - PULSE_WORLD_HEIGHT * defaultZoom) / 2,
+        });
+        return;
+      }
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const p of pts) {
+        minX = Math.min(minX, p.x - 160);
+        maxX = Math.max(maxX, p.x + 160);
+        minY = Math.min(minY, p.y - 95);
+        maxY = Math.max(maxY, p.y + 95);
+      }
+
+      const contentW = Math.max(540, maxX - minX);
+      const contentH = Math.max(400, maxY - minY);
+      const padX = 72;
+      const padTop = 86;
+      const padBottom = 74;
+
+      const scaleX = (vw - padX * 2) / contentW;
+      const scaleY = (vh - padTop - padBottom) / contentH;
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(1.05, Math.min(scaleX, scaleY)));
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+
+      setZoom(Number(nextZoom.toFixed(2)));
+      setPan({
+        x: vw / 2 - centerX * nextZoom,
+        y: (vh + padTop - padBottom) / 2 - centerY * nextZoom,
+      });
+    },
+    [viewportSize.w, viewportSize.h]
+  );
+
+  useEffect(() => {
+    if (initializedForContext === pulseContext || viewportSize.w <= 320) return;
+    fitAllContent(fullLayout.nodes, fullLayout.agents, fullLayout.selfAgent, fullLayout.ticketNodes);
+    setInitializedForContext(pulseContext);
+  }, [
+    initializedForContext,
+    pulseContext,
+    viewportSize.w,
+    fitAllContent,
+    fullLayout.nodes,
+    fullLayout.ticketNodes,
+    fullLayout.agents,
+    fullLayout.selfAgent,
+  ]);
+
+  const zoomAroundPoint = useCallback(
+    (nextZoomRaw: number, clientX?: number, clientY?: number) => {
+      const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(nextZoomRaw.toFixed(2))));
+      const rect = viewportRef.current?.getBoundingClientRect();
+      if (!rect || clientX === undefined || clientY === undefined) {
+        const cx = (rect?.width || viewportSize.w) / 2;
+        const cy = (rect?.height || viewportSize.h) / 2;
+        setPan((prev) => {
+          const worldX = (cx - prev.x) / zoom;
+          const worldY = (cy - prev.y) / zoom;
+          return { x: cx - worldX * clamped, y: cy - worldY * clamped };
+        });
+        setZoom(clamped);
+        return;
+      }
+
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+      setPan((prev) => {
+        const worldX = (px - prev.x) / zoom;
+        const worldY = (py - prev.y) / zoom;
+        return { x: px - worldX * clamped, y: py - worldY * clamped };
+      });
+      setZoom(clamped);
+    },
+    [zoom, viewportSize.w, viewportSize.h]
+  );
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if ((e.target as HTMLElement).closest('[data-pulse-chrome="true"]')) return;
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > 0) {
+        const factor = e.deltaY < 0 ? 1.09 : 0.92;
+        zoomAroundPoint(zoom * factor, e.clientX, e.clientY);
+      }
+    },
+    [zoom, zoomAroundPoint]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || isDrawerOpen) return;
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        zoomAroundPoint(zoom + 0.14);
+      } else if (e.key === '-') {
+        e.preventDefault();
+        zoomAroundPoint(zoom - 0.14);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        fitAllContent(visibleNodes, fullLayout.agents, fullLayout.selfAgent, visibleTicketNodes);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    zoom,
+    isDrawerOpen,
+    zoomAroundPoint,
+    fitAllContent,
+    visibleNodes,
+    visibleTicketNodes,
+    fullLayout.agents,
+    fullLayout.selfAgent,
+  ]);
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('[data-pulse-interactive="true"]')) return;
+    if ((e.target as HTMLElement).closest('[data-pulse-chrome="true"]')) return;
+    setIsPanning(true);
+    panOriginRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
   };
 
-  const glideCameraTo = useCallback(
-    (targetPos: THREE.Vector3, cameraPos: THREE.Vector3, duration = 0.8) => {
-      const camera = cameraRef.current;
-      const controls = controlsRef.current;
-      if (!camera || !controls) return;
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isPanning || !panOriginRef.current) return;
+    const dx = e.clientX - panOriginRef.current.x;
+    const dy = e.clientY - panOriginRef.current.y;
+    setPan({ x: panOriginRef.current.panX + dx, y: panOriginRef.current.panY + dy });
+  };
 
-      gsap.killTweensOf(camera.position);
-      gsap.killTweensOf(controls.target);
+  const handleCanvasPointerUp = () => {
+    setIsPanning(false);
+    panOriginRef.current = null;
+  };
 
-      gsap.to(controls.target, {
-        x: targetPos.x,
-        y: targetPos.y,
-        z: targetPos.z,
-        duration,
-        ease: 'power2.out',
-      });
-      gsap.to(camera.position, {
-        x: cameraPos.x,
-        y: cameraPos.y,
-        z: cameraPos.z,
-        duration,
-        ease: 'power2.out',
-      });
+  const hitTestDropTarget = useCallback(
+    (clientX: number, clientY: number): string | 'UNASSIGN' | null => {
+      if (unassignedDropRef.current) {
+        const r = unassignedDropRef.current.getBoundingClientRect();
+        if (
+          clientX >= r.left - 8 &&
+          clientX <= r.right + 8 &&
+          clientY >= r.top - 8 &&
+          clientY <= r.bottom + 8
+        ) {
+          return 'UNASSIGN';
+        }
+      }
+      for (const [agentId, el] of agentDropRefs.current.entries()) {
+        const r = el.getBoundingClientRect();
+        if (
+          clientX >= r.left - 10 &&
+          clientX <= r.right + 10 &&
+          clientY >= r.top - 10 &&
+          clientY <= r.bottom + 10
+        ) {
+          return agentId;
+        }
+      }
+      return null;
     },
     []
   );
 
-  const fitCameraToAllNodes = useCallback(
-    (duration = 0.8) => {
-      const container = containerRef.current;
-      const aspect =
-        container && container.clientHeight > 0
-          ? container.clientWidth / container.clientHeight
-          : 1.5;
-      const pts = Array.from(nodeVisualsRef.current.values())
-        .filter((n) => !n.isExiting)
-        .map((n) => ({ x: n.targetPos.x, y: n.targetPos.y, z: n.targetPos.z }));
-      const framing = computeBoundingCamera3D(pts, aspect, 42);
-      glideCameraTo(
-        new THREE.Vector3(framing.target.x, framing.target.y, framing.target.z),
-        new THREE.Vector3(framing.cameraPos.x, framing.cameraPos.y, framing.cameraPos.z),
-        duration
+  // Global drag-and-drop pointer tracking (strictly Workspace supervision only)
+  useEffect(() => {
+    if (!dragState) return;
+
+    const onMove = (e: PointerEvent) => {
+      const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+      const committed = dragState.committed || dist > 8;
+      const hoverTargetId = committed ? hitTestDropTarget(e.clientX, e.clientY) : null;
+      setDragState((prev) =>
+        prev
+          ? {
+              ...prev,
+              pointerX: e.clientX,
+              pointerY: e.clientY,
+              committed,
+              hoverTargetId,
+            }
+          : null
       );
-    },
-    [glideCameraTo]
-  );
-
-  const triggerNodeMessagePulse = useCallback((nv: NodeVisualObjects, isClientMessage = true) => {
-    const now = Date.now();
-    const withinBurstWindow = now - nv.lastActivityAtMs < 6500;
-    nv.activityBurst = isClientMessage
-      ? withinBurstWindow
-        ? Math.min(4, nv.activityBurst + 1)
-        : 1
-      : Math.max(0.4, nv.activityBurst);
-    nv.lastActivityAtMs = now;
-    nv.pulseBoost = isClientMessage ? 1.1 : 0.4;
-
-    const ringHex = isClientMessage ? 0x22c55e : 0x0d1b3d;
-    nv.shockwaveMat.color.setHex(ringHex);
-    nv.shockwaveMesh.visible = true;
-    nv.shockwaveMesh.scale.setScalar(1);
-    nv.shockwaveMat.opacity = isClientMessage ? 0.9 : 0.45;
-
-    const maxScale = 3.0 + Math.min(nv.activityBurst - 1, 3) * 0.55;
-    gsap.killTweensOf(nv.shockwaveMesh.scale);
-    gsap.killTweensOf(nv.shockwaveMat);
-    gsap.to(nv.shockwaveMesh.scale, {
-      x: maxScale,
-      y: maxScale,
-      z: maxScale,
-      duration: isClientMessage ? 1.3 : 0.8,
-      ease: 'power2.out',
-    });
-    gsap.to(nv.shockwaveMat, {
-      opacity: 0,
-      duration: isClientMessage ? 1.3 : 0.8,
-      ease: 'power2.out',
-      onComplete: () => {
-        nv.shockwaveMesh.visible = false;
-      },
-    });
-
-    if (isClientMessage && nv.activityBurst >= 2) {
-      nv.echoMat.color.setHex(0x22c55e);
-      nv.echoMesh.visible = true;
-      nv.echoMesh.scale.setScalar(1);
-      nv.echoMat.opacity = 0.6;
-      gsap.killTweensOf(nv.echoMesh.scale);
-      gsap.killTweensOf(nv.echoMat);
-      gsap.to(nv.echoMesh.scale, {
-        x: maxScale * 1.28,
-        y: maxScale * 1.28,
-        z: maxScale * 1.28,
-        duration: 1.55,
-        delay: 0.14,
-        ease: 'power2.out',
-      });
-      gsap.to(nv.echoMat, {
-        opacity: 0,
-        duration: 1.55,
-        delay: 0.14,
-        ease: 'power2.out',
-        onComplete: () => {
-          nv.echoMesh.visible = false;
-        },
-      });
-    }
-
-    const wavesGroup = wavesGroupRef.current;
-    const dotTex = dotTexRef.current;
-    if (isClientMessage && wavesGroup && dotTex) {
-      connVisualsRef.current.forEach((cv) => {
-        const isFrom = cv.fromId === nv.id;
-        const isTo = cv.toId === nv.id;
-        if (!isFrom && !isTo) return;
-
-        const spMat = new THREE.SpriteMaterial({
-          map: dotTex,
-          color: 0x22c55e,
-          transparent: true,
-          opacity: 0.92,
-          depthWrite: false,
-        });
-        const sprite = new THREE.Sprite(spMat);
-        sprite.scale.set(0.64, 0.64, 1);
-        wavesGroup.add(sprite);
-
-        signalWavesRef.current.push({
-          curve: cv.curve,
-          sprite,
-          spriteMat: spMat,
-          toId: isFrom ? cv.toId : cv.fromId,
-          connId: cv.id,
-          progress: 0,
-          speed: 0.92,
-          reverse: isTo,
-        });
-      });
-    }
-  }, []);
-
-  const triggerNodeBirthAnimation = useCallback(
-    (nv: NodeVisualObjects) => {
-      nv.birthScale = 0.01;
-      gsap.killTweensOf(nv, 'birthScale');
-      gsap.to(nv, {
-        birthScale: 1,
-        duration: 0.75,
-        ease: 'back.out(1.4)',
-      });
-      triggerNodeMessagePulse(nv, true);
-    },
-    [triggerNodeMessagePulse]
-  );
-
-  // Initialize Clean Architectural Three.js 3D Scene once
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const width = container.clientWidth || 800;
-    const height = container.clientHeight || 560;
-
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        powerPreference: 'high-performance',
-      });
-    } catch {
-      setWebglError(true);
-      return;
-    }
-
-    const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(0xfafaf8, 0.0085); // Clean atmospheric depth matching Canvas Lin
-    sceneRef.current = scene;
-
-    // Soft diffuse matte lighting (no glossy/game specular glare)
-    const ambientLight = new THREE.AmbientLight(0xffffff, 1.55);
-    scene.add(ambientLight);
-    const topLight = new THREE.DirectionalLight(0xffffff, 0.75);
-    topLight.position.set(12, 24, 18);
-    scene.add(topLight);
-
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 220);
-    camera.position.set(4, 11, 22);
-    cameraRef.current = camera;
-
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0x000000, 0);
-    container.appendChild(renderer.domElement);
-    rendererRef.current = renderer;
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
-    controls.enableZoom = true;
-    controls.enablePan = true;
-    controls.minDistance = 6;
-    controls.maxDistance = 68;
-    // Constrain to an ergonomic architectural 3/4 elevation (never flips upside down or under floor)
-    controls.minPolarAngle = Math.PI * 0.14;
-    controls.maxPolarAngle = Math.PI * 0.45;
-    controls.autoRotate = false;
-    controls.autoRotateSpeed = 0.25;
-    controls.target.set(0, 0, 0);
-    controlsRef.current = controls;
-
-    const haloTex = createLightHaloTexture();
-    const dotTex = createCrispDotTexture();
-    haloTexRef.current = haloTex;
-    dotTexRef.current = dotTex;
-
-    const edgesGroup = new THREE.Group();
-    scene.add(edgesGroup);
-    edgesGroupRef.current = edgesGroup;
-
-    const nodesGroup = new THREE.Group();
-    scene.add(nodesGroup);
-    nodesGroupRef.current = nodesGroup;
-
-    const wavesGroup = new THREE.Group();
-    scene.add(wavesGroup);
-    wavesGroupRef.current = wavesGroup;
-
-    // Raycasting: hover + single click (select/center) + double click (open drawer)
-    const raycaster = new THREE.Raycaster();
-    const pointerNdc = new THREE.Vector2();
-    let pointerDownPos = { x: 0, y: 0 };
-
-    const pickNode = (clientX: number, clientY: number): NodeVisualObjects | null => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointerNdc, camera);
-      const intersects = raycaster.intersectObjects(hitMeshesRef.current, false);
-      if (intersects.length === 0) return null;
-      const hitId = intersects[0].object.userData?.conversationId as string | undefined;
-      if (!hitId) return null;
-      const nv = nodeVisualsRef.current.get(hitId);
-      return nv && !nv.isExiting ? nv : null;
     };
 
-    const onPointerDown = (e: PointerEvent) => {
-      pointerDownPos = { x: e.clientX, y: e.clientY };
-    };
+    const onUp = async (e: PointerEvent) => {
+      const finalCommitted =
+        dragState.committed ||
+        Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) > 8;
+      const dropTarget = finalCommitted ? hitTestDropTarget(e.clientX, e.clientY) : null;
+      const convId = dragState.conversationId;
+      const prevAssignedId = dragState.currentAssignedAgentId;
 
-    const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType !== 'mouse') return;
-      const hit = pickNode(e.clientX, e.clientY);
-      const nextId = hit ? hit.id : null;
-      if (nextId !== hoveredIdRef.current) {
-        hoveredIdRef.current = nextId;
-        if (nextId) {
-          const conv = convMapRef.current.get(nextId);
-          if (conv) {
-            const latestMsg = getLatestConversationMessage(conv);
-            setHoveredSnapshot({
-              id: conv.id,
-              customerName: conv.customerName,
-              category: conv.category || 'Général',
-              status: conv.status,
-              unreadCount: Math.max(0, unreadRef.current[conv.id] ?? 0),
-              lastMessage: getConversationPreview(conv),
-              lastMessageAt: conv.lastMessageAt || latestMsg?.createdAt,
-              ticketRef: conv.ticket?.reference,
-            });
-          }
-          renderer.domElement.style.cursor = 'pointer';
-        } else {
-          setHoveredSnapshot(null);
-          renderer.domElement.style.cursor = 'grab';
-        }
-      }
-      if (hit) {
-        const rect = container.getBoundingClientRect();
-        setTooltipPos({
-          x: e.clientX - rect.left,
-          y: e.clientY - rect.top,
-        });
-      }
-    };
+      setDragState(null);
 
-    const onPointerUp = (e: PointerEvent) => {
-      const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (moveDist > 6) return;
-      const hit = pickNode(e.clientX, e.clientY);
-      if (hit) {
-        hoveredIdRef.current = null;
-        setHoveredSnapshot(null);
-        onSelectRef.current(hit.id);
-      }
-    };
-
-    const onDoubleClick = (e: MouseEvent) => {
-      const hit = pickNode(e.clientX, e.clientY);
-      if (hit) {
-        hoveredIdRef.current = null;
-        setHoveredSnapshot(null);
-        onSelectRef.current(hit.id);
-        onOpenRef.current?.(hit.id);
-      }
-    };
-
-    const onPointerLeave = () => {
-      hoveredIdRef.current = null;
-      setHoveredSnapshot(null);
-      renderer.domElement.style.cursor = 'grab';
-    };
-
-    const domEl = renderer.domElement;
-    domEl.addEventListener('pointerdown', onPointerDown);
-    domEl.addEventListener('pointermove', onPointerMove);
-    domEl.addEventListener('pointerup', onPointerUp);
-    domEl.addEventListener('dblclick', onDoubleClick);
-    domEl.addEventListener('pointerleave', onPointerLeave);
-
-    const handleResize = () => {
-      if (!container) return;
-      const nw = container.clientWidth || 800;
-      const nh = container.clientHeight || 560;
-      camera.aspect = nw / nh;
-      camera.updateProjectionMatrix();
-      renderer.setSize(nw, nh);
-    };
-    const resizeObserver = new ResizeObserver(handleResize);
-    resizeObserver.observe(container);
-
-    const clock = new THREE.Clock();
-    let frameId = 0;
-    let labelTick = 0;
-
-    const animate = () => {
-      frameId = requestAnimationFrame(animate);
-      const delta = Math.min(clock.getDelta(), 0.05);
-      const elapsed = clock.getElapsedTime();
-      const nowMs = Date.now();
-
-      controls.autoRotate = autoRotateRef.current && !hoveredIdRef.current;
-      controls.update();
-
-      const curSelected = activeConvIdRef.current;
-      const curHovered = hoveredIdRef.current;
-      const curSearch = searchTermRef.current;
-      const curFilter = statusFilterRef.current;
-      const curUnreadMap = unreadRef.current;
-
-      // Update nodes smoothly
-      nodeVisualsRef.current.forEach((nv) => {
-        const conv = convMapRef.current.get(nv.id);
-        const unreadCount = conv ? Math.max(0, curUnreadMap[conv.id] ?? 0) : 0;
-        const isSelected = curSelected === nv.id;
-        const isHovered = curHovered === nv.id;
-        const isMatch = conv
-          ? matchesConversationSearch(conv, curSearch) &&
-            matchesConversationFilter(conv, unreadCount, curFilter)
-          : true;
-        const isUnread =
-          unreadCount > 0 && conv?.status !== 'RESOLVED' && conv?.status !== 'CLOSED';
-        const isResolved = conv?.status === 'RESOLVED' || conv?.status === 'CLOSED';
-
-        nv.group.position.lerp(nv.targetPos, 0.08);
-
-        nv.pulseBoost = Math.max(0, nv.pulseBoost - delta * 0.72);
-        nv.neighborShimmer = Math.max(0, nv.neighborShimmer - delta * 1.1);
-        if (nv.activityBurst > 0 && nowMs - nv.lastActivityAtMs > 1500) {
-          nv.activityBurst = Math.max(0, nv.activityBurst - delta * 0.45);
-        }
-
-        const exitMul = nv.isExiting ? Math.max(0, nv.exitProgress) : 1;
-        const scaleTotal =
-          nv.birthScale *
-          (0.6 + 0.4 * exitMul) *
-          nv.targetScaleFactor *
-          (isHovered ? 1.09 : 1 + nv.pulseBoost * 0.14 + nv.neighborShimmer * 0.08);
-
-        nv.coreMesh.scale.setScalar(
-          THREE.MathUtils.lerp(nv.coreMesh.scale.x, scaleTotal, 0.16)
-        );
-        nv.rimMesh.scale.copy(nv.coreMesh.scale);
-        nv.rimMesh.quaternion.copy(camera.quaternion);
-
-        const dimAlpha = (isMatch ? 1 : 0.18) * exitMul;
-        const calmAlpha = isResolved && !isSelected && !isHovered ? 0.72 : 1;
-        nv.coreMat.opacity = Math.max(0, Math.min(1, dimAlpha * calmAlpha));
-        nv.rimMat.opacity = Math.max(0, Math.min(1, dimAlpha * calmAlpha));
-
-        // Restrained breathing aura only for unread / selected / active wave
-        const breath = isUnread ? Math.sin(elapsed * 2.2 + nv.group.position.x * 0.35) * 0.25 : 0;
-        const haloSize =
-          (isSelected ? 2.85 : isUnread ? 2.65 + breath : isResolved ? 1.35 : 1.75) +
-          nv.pulseBoost * 1.65 +
-          nv.neighborShimmer * 0.8;
-        nv.haloSprite.scale.set(haloSize * nv.birthScale, haloSize * nv.birthScale, 1);
-
-        const haloBaseOpacity = isSelected
-          ? 0.24
-          : isUnread
-          ? 0.36 + breath * 0.2
-          : isResolved
-          ? 0.08
-          : 0.14;
-        nv.haloMat.opacity =
-          Math.min(0.75, haloBaseOpacity + nv.pulseBoost * 0.35 + nv.neighborShimmer * 0.18) *
-          (isMatch ? 1 : 0.1) *
-          exitMul;
-
-        // Calm static double-ring for selected conversation (no spinning target!)
-        if (isSelected && !nv.isExiting) {
-          nv.selectionRing.visible = true;
-          nv.selectionRing.quaternion.copy(camera.quaternion);
-          nv.selectionRingMat.opacity = 0.42 * exitMul;
-        } else {
-          nv.selectionRing.visible = false;
-        }
-
-        if (nv.shockwaveMesh.visible) nv.shockwaveMesh.quaternion.copy(camera.quaternion);
-        if (nv.echoMesh.visible) nv.echoMesh.quaternion.copy(camera.quaternion);
-      });
-
-      // Animate clean architectural connections & subtle circulating particles
-      connVisualsRef.current.forEach((cv) => {
-        cv.waveHighlight = Math.max(0, cv.waveHighlight - delta * 1.05);
-        const isEdgeHighlighted =
-          curSelected === cv.fromId ||
-          curSelected === cv.toId ||
-          curHovered === cv.fromId ||
-          curHovered === cv.toId;
-
-        const targetOp = Math.min(
-          0.78,
-          cv.baseOpacity + (isEdgeHighlighted ? 0.34 : 0) + cv.waveHighlight * 0.55
-        );
-        cv.lineMat.opacity = THREE.MathUtils.lerp(cv.lineMat.opacity, targetOp, 0.14);
-
-        cv.ambientParticles.forEach((ap) => {
-          ap.progress = (ap.progress + delta * ap.speed) % 1;
-          const pt = cv.curve.getPointAt(ap.progress);
-          ap.sprite.position.copy(pt);
-          const dotSize = isEdgeHighlighted ? 0.32 : 0.22;
-          ap.sprite.scale.set(dotSize, dotSize, 1);
-        });
-      });
-
-      // Animate live incoming signal beads
-      for (let i = signalWavesRef.current.length - 1; i >= 0; i--) {
-        const wave = signalWavesRef.current[i];
-        wave.progress += delta * wave.speed;
-        const cv = connVisualsRef.current.get(wave.connId);
-        if (cv) {
-          cv.waveHighlight = Math.max(cv.waveHighlight, 0.85);
-        }
-
-        if (wave.progress >= 1) {
-          wavesGroup.remove(wave.sprite);
-          wave.spriteMat.dispose();
-          const targetNv = nodeVisualsRef.current.get(wave.toId);
-          if (targetNv) {
-            targetNv.neighborShimmer = 0.75;
-          }
-          signalWavesRef.current.splice(i, 1);
-          continue;
-        }
-
-        const t = wave.reverse ? 1 - wave.progress : wave.progress;
-        const pt = wave.curve.getPointAt(t);
-        wave.sprite.position.copy(pt);
-        const fade = Math.sin(wave.progress * Math.PI);
-        wave.spriteMat.opacity = 0.92 * fade;
-        const sz = 0.54 + fade * 0.32;
-        wave.sprite.scale.set(sz, sz, 1);
+      if (!finalCommitted) {
+        onSelectConversation(convId);
+        onOpenConversation?.(convId);
+        return;
       }
 
-      renderer.render(scene, camera);
+      if (!dropTarget || !onAssignConversation) return;
+      const nextAgentId = dropTarget === 'UNASSIGN' ? null : dropTarget;
+      if (nextAgentId === prevAssignedId) return;
 
-      // Project crisp non-overlapping labels (selected, unread, search matches, + closest foreground stars)
-      labelTick++;
-      if (labelTick % 2 === 0 && container) {
-        const cw = container.clientWidth || 800;
-        const ch = container.clientHeight || 560;
-        const halfW = cw / 2;
-        const halfH = ch / 2;
-        const hasSearch = Boolean(curSearch.trim());
-
-        const candidates: Array<
-          ProjectedLabelItem & { priorityScore: number; camDist: number }
-        > = [];
-
-        nodeVisualsRef.current.forEach((nv) => {
-          if (nv.isExiting) return;
-          const conv = convMapRef.current.get(nv.id);
-          if (!conv) return;
-          const unreadCount = Math.max(0, curUnreadMap[conv.id] ?? 0);
-          const isSelected = curSelected === nv.id;
-          const isSearchMatch =
-            hasSearch &&
-            matchesConversationSearch(conv, curSearch) &&
-            matchesConversationFilter(conv, unreadCount, curFilter);
-          const isUnread =
-            unreadCount > 0 && conv.status !== 'RESOLVED' && conv.status !== 'CLOSED';
-          const isMatch =
-            matchesConversationSearch(conv, curSearch) &&
-            matchesConversationFilter(conv, unreadCount, curFilter);
-
-          if (!isMatch && !isSelected) return;
-
-          const worldPos = nv.group.position.clone();
-          const camDist = camera.position.distanceTo(worldPos);
-          const projected = worldPos.project(camera);
-          if (projected.z > 1) return;
-
-          const sx = projected.x * halfW + halfW;
-          const sy = -projected.y * halfH + halfH;
-          if (sx < 40 || sx > cw - 40 || sy < 40 || sy > ch - 40) return;
-
-          const priorityScore = isSelected
-            ? 4000
-            : isUnread
-            ? 3000 - camDist
-            : isSearchMatch
-            ? 2500 - camDist
-            : conv.status !== 'RESOLVED' && conv.status !== 'CLOSED'
-            ? 1500 - camDist
-            : 500 - camDist;
-
-          candidates.push({
-            id: conv.id,
-            customerName: conv.customerName,
-            unreadCount,
-            x: sx,
-            y: sy,
-            depthScale: Math.max(0.84, Math.min(1, 28 / Math.max(10, camDist))),
-            isSelected,
-            isSearchMatch,
-            isTyping: Boolean(typingMapRef.current[conv.id]),
-            priorityScore,
-            camDist,
+      setAssigningConvId(convId);
+      try {
+        const res = await onAssignConversation(convId, nextAgentId);
+        if (res.ok) {
+          const targetAgent = nextAgentId
+            ? fullLayout.agents.find((a) => a.id === nextAgentId)
+            : null;
+          setAssignToast({
+            type: 'success',
+            text: targetAgent
+              ? `Conversation attribuée à ${targetAgent.name}.`
+              : 'Conversation remise en file libre.',
           });
-        });
-
-        candidates.sort((a, b) => b.priorityScore - a.priorityScore);
-
-        const accepted: ProjectedLabelItem[] = [];
-        for (const cand of candidates) {
-          if (accepted.length >= 12 && !cand.isSelected && cand.unreadCount === 0 && !cand.isTyping) continue;
-          const overlaps = accepted.some(
-            (existing) =>
-              Math.abs(existing.x - cand.x) < 118 && Math.abs(existing.y - cand.y) < 28
-          );
-          if (!overlaps || cand.isSelected || cand.isTyping) {
-            accepted.push({
-              id: cand.id,
-              customerName: cand.customerName,
-              unreadCount: cand.unreadCount,
-              x: cand.x,
-              y: cand.y,
-              depthScale: cand.depthScale,
-              isSelected: cand.isSelected,
-              isSearchMatch: cand.isSearchMatch,
-              isTyping: cand.isTyping,
-            });
-          }
+        } else {
+          setAssignToast({
+            type: 'error',
+            text: res.error || "Impossible de modifier l'attribution.",
+          });
         }
-
-        setProjectedLabels(accepted);
+      } catch (err: any) {
+        setAssignToast({
+          type: 'error',
+          text: err?.message || "Erreur lors de l'attribution.",
+        });
+      } finally {
+        setAssigningConvId(null);
       }
     };
 
-    animate();
-
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
-      cancelAnimationFrame(frameId);
-      resizeObserver.disconnect();
-      controls.dispose();
-      domEl.removeEventListener('pointerdown', onPointerDown);
-      domEl.removeEventListener('pointermove', onPointerMove);
-      domEl.removeEventListener('pointerup', onPointerUp);
-      domEl.removeEventListener('dblclick', onDoubleClick);
-      domEl.removeEventListener('pointerleave', onPointerLeave);
-      haloTex.dispose();
-      dotTex.dispose();
-      renderer.dispose();
-      if (container.contains(domEl)) {
-        container.removeChild(domEl);
-      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-  }, []);
-
-  // Sync conversations, 3D status layout, and restrained connections
-  useEffect(() => {
-    const nodesGroup = nodesGroupRef.current;
-    const edgesGroup = edgesGroupRef.current;
-    const haloTex = haloTexRef.current;
-    const dotTex = dotTexRef.current;
-    if (!nodesGroup || !edgesGroup || !haloTex || !dotTex) return;
-
-    const dedupMap = new Map<string, AgentConversationItem>();
-    conversations.forEach((c) => {
-      if (c && c.id) dedupMap.set(c.id, c);
-    });
-    convMapRef.current = dedupMap;
-    const uniqueConvs = Array.from(dedupMap.values());
-
-    const { positions, connections } = computeConstellation3DLayout(
-      uniqueConvs,
-      unreadCounts,
-      layoutMemoryRef.current
-    );
-    layoutMemoryRef.current = { nodes: new Map(positions) };
-
-    const hitMeshes: THREE.Mesh[] = [];
-
-    uniqueConvs.forEach((conv) => {
-      const pos = positions.get(conv.id);
-      if (!pos) return;
-      const existing = nodeVisualsRef.current.get(conv.id);
-      const unreadCount = Math.max(0, unreadCounts[conv.id] ?? 0);
-      const isSelected = activeConversationId === conv.id;
-      const palette = getNodePalette(conv.status, unreadCount, isSelected);
-      const targetScaleFactor = getTargetScaleFactor(conv.status, unreadCount, isSelected);
-
-      if (existing) {
-        existing.zone = pos.zone;
-        existing.targetPos.set(pos.x, pos.y, pos.z);
-        existing.targetScaleFactor = targetScaleFactor;
-        existing.coreMat.color.setHex(palette.core);
-        existing.coreMat.emissive.setHex(palette.emissive);
-        existing.rimMat.color.setHex(palette.rim);
-        existing.haloMat.color.setHex(palette.halo);
-        existing.isExiting = false;
-        existing.exitProgress = 1;
-
-        if (pendingPulseRef.current.has(conv.id)) {
-          const evt = pendingPulseRef.current.get(conv.id)!;
-          pendingPulseRef.current.delete(conv.id);
-          triggerNodeMessagePulse(existing, evt.isClientMessage !== false);
-        }
-
-        hitMeshes.push(existing.coreMesh);
-      } else {
-        const isLiveBirth = pendingBirthRef.current.has(conv.id);
-        if (isLiveBirth) pendingBirthRef.current.delete(conv.id);
-
-        const group = new THREE.Group();
-        group.position.set(pos.x, pos.y, pos.z);
-
-        const baseRadius = 0.62;
-        const coreGeo = new THREE.SphereGeometry(baseRadius, 28, 28);
-        const coreMat = new THREE.MeshLambertMaterial({
-          color: palette.core,
-          emissive: palette.emissive,
-          emissiveIntensity: 0.18,
-          transparent: true,
-          opacity: 1,
-        });
-        const coreMesh = new THREE.Mesh(coreGeo, coreMat);
-        coreMesh.userData = { conversationId: conv.id };
-        group.add(coreMesh);
-        hitMeshes.push(coreMesh);
-
-        // Crisp architectural status rim border
-        const rimGeo = new THREE.RingGeometry(baseRadius * 0.94, baseRadius * 1.18, 40);
-        const rimMat = new THREE.MeshBasicMaterial({
-          color: palette.rim,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 1,
-        });
-        const rimMesh = new THREE.Mesh(rimGeo, rimMat);
-        group.add(rimMesh);
-
-        const haloMat = new THREE.SpriteMaterial({
-          map: haloTex,
-          color: palette.halo,
-          transparent: true,
-          opacity: 0.2,
-          depthWrite: false,
-        });
-        const haloSprite = new THREE.Sprite(haloMat);
-        haloSprite.scale.set(2.0, 2.0, 1);
-        group.add(haloSprite);
-
-        const shockGeo = new THREE.RingGeometry(baseRadius * 1.2, baseRadius * 1.4, 36);
-        const shockMat = new THREE.MeshBasicMaterial({
-          color: 0x22c55e,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0,
-        });
-        const shockMesh = new THREE.Mesh(shockGeo, shockMat);
-        shockMesh.visible = false;
-        group.add(shockMesh);
-
-        const echoGeo = new THREE.RingGeometry(baseRadius * 1.2, baseRadius * 1.35, 36);
-        const echoMat = new THREE.MeshBasicMaterial({
-          color: 0x22c55e,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0,
-        });
-        const echoMesh = new THREE.Mesh(echoGeo, echoMat);
-        echoMesh.visible = false;
-        group.add(echoMesh);
-
-        const selGeo = new THREE.RingGeometry(baseRadius * 1.44, baseRadius * 1.56, 40);
-        const selMat = new THREE.MeshBasicMaterial({
-          color: 0x0d1b3d,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: 0.42,
-        });
-        const selRing = new THREE.Mesh(selGeo, selMat);
-        selRing.visible = isSelected;
-        group.add(selRing);
-
-        nodesGroup.add(group);
-
-        const visual: NodeVisualObjects = {
-          id: conv.id,
-          zone: pos.zone,
-          group,
-          targetPos: new THREE.Vector3(pos.x, pos.y, pos.z),
-          coreMesh,
-          coreMat,
-          rimMesh,
-          rimMat,
-          haloSprite,
-          haloMat,
-          shockwaveMesh: shockMesh,
-          shockwaveMat: shockMat,
-          echoMesh,
-          echoMat,
-          selectionRing: selRing,
-          selectionRingMat: selMat,
-          targetScaleFactor,
-          birthScale: 0.01,
-          exitProgress: 1,
-          isExiting: false,
-          pulseBoost: 0,
-          activityBurst: 0,
-          lastActivityAtMs: 0,
-          neighborShimmer: 0,
-        };
-
-        nodeVisualsRef.current.set(conv.id, visual);
-
-        if (isLiveBirth) {
-          triggerNodeBirthAnimation(visual);
-        } else {
-          gsap.to(visual, {
-            birthScale: 1,
-            duration: 0.5,
-            delay: Math.min(nodeVisualsRef.current.size * 0.02, 0.3),
-            ease: 'back.out(1.35)',
-          });
-        }
-
-        if (pendingPulseRef.current.has(conv.id)) {
-          const evt = pendingPulseRef.current.get(conv.id)!;
-          pendingPulseRef.current.delete(conv.id);
-          triggerNodeMessagePulse(visual, evt.isClientMessage !== false);
-        }
-      }
-    });
-
-    // Progressive exit transition
-    nodeVisualsRef.current.forEach((oldVisual, id) => {
-      if (!dedupMap.has(id) && !oldVisual.isExiting) {
-        oldVisual.isExiting = true;
-        gsap.to(oldVisual, {
-          exitProgress: 0,
-          duration: 0.45,
-          ease: 'power2.in',
-          onComplete: () => {
-            nodesGroup.remove(oldVisual.group);
-            oldVisual.coreMesh.geometry.dispose();
-            oldVisual.coreMat.dispose();
-            oldVisual.rimMesh.geometry.dispose();
-            oldVisual.rimMat.dispose();
-            oldVisual.haloMat.dispose();
-            oldVisual.shockwaveMesh.geometry.dispose();
-            oldVisual.shockwaveMat.dispose();
-            oldVisual.echoMesh.geometry.dispose();
-            oldVisual.echoMat.dispose();
-            oldVisual.selectionRing.geometry.dispose();
-            oldVisual.selectionRingMat.dispose();
-            nodeVisualsRef.current.delete(id);
-          },
-        });
-      }
-    });
-
-    hitMeshesRef.current = hitMeshes;
-
-    // Rebuild clean curved connections
-    while (edgesGroup.children.length > 0) {
-      const obj = edgesGroup.children[0] as THREE.Object3D & {
-        geometry?: THREE.BufferGeometry;
-        material?: THREE.Material | THREE.Material[];
-      };
-      edgesGroup.remove(obj);
-      obj.geometry?.dispose();
-      if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-      else obj.material?.dispose();
-    }
-    connVisualsRef.current.clear();
-
-    connections.forEach((conn, idx) => {
-      const pA = positions.get(conn.fromId);
-      const pB = positions.get(conn.toId);
-      if (!pA || !pB) return;
-
-      const v1 = new THREE.Vector3(pA.x, pA.y, pA.z);
-      const v2 = new THREE.Vector3(pB.x, pB.y, pB.z);
-      const curve = createCurvedEdge(v1, v2, idx);
-      const curvePts = curve.getPoints(34);
-      const geo = new THREE.BufferGeometry().setFromPoints(curvePts);
-
-      const style = getEdgeStyle(conn);
-      const lineMat = new THREE.LineBasicMaterial({
-        color: style.lineHex,
-        transparent: true,
-        opacity: style.baseOpacity,
-      });
-      const line = new THREE.Line(geo, lineMat);
-      edgesGroup.add(line);
-
-      const ambientParticles: ConnectionVisualObjects['ambientParticles'] = [];
-      const spMat = new THREE.SpriteMaterial({
-        map: dotTex,
-        color: style.particleHex,
-        transparent: true,
-        opacity: 0.72,
-        depthWrite: false,
-      });
-      const sprite = new THREE.Sprite(spMat);
-      sprite.scale.set(0.22, 0.22, 1);
-      edgesGroup.add(sprite);
-      ambientParticles.push({
-        sprite,
-        progress: (idx * 0.27) % 1,
-        speed: conn.kind === 'zone' ? 0.1 + (idx % 3) * 0.025 : 0.16,
-      });
-
-      connVisualsRef.current.set(conn.id, {
-        id: conn.id,
-        fromId: conn.fromId,
-        toId: conn.toId,
-        kind: conn.kind,
-        curve,
-        line,
-        lineMat,
-        baseOpacity: style.baseOpacity,
-        waveHighlight: 0,
-        ambientParticles,
-      });
-    });
-
-    // Dynamic bounding framing on initial conversation sync (frames 2 nodes OR 30 nodes cleanly)
-    if (!hasInitialFitRef.current && uniqueConvs.length > 0) {
-      hasInitialFitRef.current = true;
-      fitCameraToAllNodes(0.85);
-    }
   }, [
-    conversations,
-    unreadCounts,
-    activeConversationId,
-    fitCameraToAllNodes,
-    triggerNodeBirthAnimation,
-    triggerNodeMessagePulse,
+    dragState,
+    hitTestDropTarget,
+    onSelectConversation,
+    onOpenConversation,
+    onAssignConversation,
+    fullLayout.agents,
   ]);
 
-  // Handle incoming live SSE message impulse
-  useEffect(() => {
-    if (!pulseEvent || !pulseEvent.conversationId) return;
-    if (pulseEvent.eventId) {
-      if (handledEventIdsRef.current.has(pulseEvent.eventId)) return;
-      handledEventIdsRef.current.add(pulseEvent.eventId);
-      if (handledEventIdsRef.current.size > 250) {
-        const first = handledEventIdsRef.current.values().next().value;
-        if (first) handledEventIdsRef.current.delete(first);
-      }
-    }
+  const handleNodePointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    node: SpatialConversationNode
+  ) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('[data-pulse-node-action="true"]')) return;
+    e.stopPropagation();
 
-    const nv = nodeVisualsRef.current.get(pulseEvent.conversationId);
-    if (!nv) {
-      pendingPulseRef.current.set(pulseEvent.conversationId, pulseEvent);
-      return;
-    }
-    triggerNodeMessagePulse(nv, pulseEvent.isClientMessage !== false);
-  }, [pulseEvent, triggerNodeMessagePulse]);
-
-  // Handle new conversation birth animation
-  useEffect(() => {
-    if (!newNodeEvent || !newNodeEvent.conversationId) return;
-    if (newNodeEvent.eventId) {
-      if (handledEventIdsRef.current.has(newNodeEvent.eventId)) return;
-      handledEventIdsRef.current.add(newNodeEvent.eventId);
-    }
-
-    const nv = nodeVisualsRef.current.get(newNodeEvent.conversationId);
-    if (!nv) {
-      pendingBirthRef.current.add(newNodeEvent.conversationId);
-      return;
-    }
-    triggerNodeBirthAnimation(nv);
-  }, [newNodeEvent, triggerNodeBirthAnimation]);
-
-  // Smoothly focus camera on selected star
-  useEffect(() => {
-    if (!activeConversationId) {
-      prevActiveIdRef.current = null;
+    if (!canDragAssign || assigningConvId) {
+      onSelectConversation(node.id);
+      onOpenConversation?.(node.id);
       return;
     }
 
-    const selectionChanged = prevActiveIdRef.current !== activeConversationId;
-    prevActiveIdRef.current = activeConversationId;
-
-    if (selectionChanged) {
-      const nv = nodeVisualsRef.current.get(activeConversationId);
-      const camera = cameraRef.current;
-      const controls = controlsRef.current;
-      if (nv && camera && controls) {
-        const target = nv.targetPos.clone();
-        const viewDir = camera.position.clone().sub(controls.target);
-        const dist = Math.min(Math.max(viewDir.length(), 10.5), 18);
-        if (viewDir.lengthSq() < 0.01) viewDir.set(3, 6, 12);
-        viewDir.normalize().multiplyScalar(dist);
-        glideCameraTo(target, target.clone().add(viewDir), 0.75);
-      }
-    }
-  }, [activeConversationId, glideCameraTo]);
-
-  // Search focus & counter
-  const searchMatchesCount = useMemo(() => {
-    const q = searchTerm.trim();
-    if (!q && statusFilter === 'ALL') return conversations.length;
-    return conversations.filter((conv) => {
-      const unread = Math.max(0, unreadCounts[conv.id] ?? 0);
-      return (
-        matchesConversationSearch(conv, q) && matchesConversationFilter(conv, unread, statusFilter)
-      );
-    }).length;
-  }, [conversations, unreadCounts, searchTerm, statusFilter]);
-
-  useEffect(() => {
-    const q = searchTerm.trim();
-    if (q.length < 2) return;
-    const match = conversations.find((conv) => {
-      const unread = Math.max(0, unreadCounts[conv.id] ?? 0);
-      return (
-        matchesConversationSearch(conv, q) && matchesConversationFilter(conv, unread, statusFilter)
-      );
-    });
-    if (!match) return;
-    const nv = nodeVisualsRef.current.get(match.id);
-    if (!nv) return;
-    const target = nv.targetPos.clone();
-    glideCameraTo(target, target.clone().add(new THREE.Vector3(2.5, 5.5, 13.5)), 0.8);
-  }, [searchTerm, statusFilter, conversations, unreadCounts, glideCameraTo]);
-
-  const handleZoomStep = (factor: number) => {
-    const camera = cameraRef.current;
-    const controls = controlsRef.current;
-    if (!camera || !controls) return;
-    const dir = camera.position.clone().sub(controls.target);
-    const nextDist = Math.min(Math.max(dir.length() * factor, 6.5), 64);
-    dir.normalize().multiplyScalar(nextDist);
-    gsap.to(camera.position, {
-      x: controls.target.x + dir.x,
-      y: controls.target.y + dir.y,
-      z: controls.target.z + dir.z,
-      duration: 0.35,
-      ease: 'power2.out',
+    setDragState({
+      conversationId: node.id,
+      customerName: node.conversation.customerName,
+      currentAssignedAgentId: node.assignedAgentId,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      startX: e.clientX,
+      startY: e.clientY,
+      committed: false,
+      hoverTargetId: null,
     });
   };
 
-  const handleFitView = () => {
-    fitCameraToAllNodes(0.8);
+  const handleToggleAudio = () => {
+    const nextMuted = !audioMuted;
+    pulseAudio.setEnabled(!nextMuted);
+    setAudioMuted(nextMuted);
   };
 
-  const totalUnreadCount = useMemo(
-    () =>
-      conversations.reduce((sum, c) => {
-        if (c.status === 'RESOLVED' || c.status === 'CLOSED') return sum;
-        return sum + Math.max(0, unreadCounts[c.id] ?? 0);
-      }, 0),
-    [conversations, unreadCounts]
-  );
+  const activeFilterCount = [
+    entityFilter !== 'ALL',
+    Boolean(searchTerm.trim()),
+    statusFilter !== 'ALL',
+    convScope !== 'default',
+    priorityFilter !== 'ALL',
+    activityFilter !== 'ALL',
+    showCompleted,
+    !isAgentContext && selectedAgentFilterId !== 'ALL',
+  ].filter(Boolean).length;
 
-  const selectedConversation = useMemo(
-    () =>
-      activeConversationId
-        ? conversations.find((c) => c.id === activeConversationId) || null
-        : null,
-    [conversations, activeConversationId]
-  );
+  const hasAnyFilter = activeFilterCount > 0;
 
-  const containerW = containerRef.current?.clientWidth || 800;
-  const clampedHoverX = Math.min(Math.max(tooltipPos.x, 145), Math.max(145, containerW - 145));
-  const hoverAbove = tooltipPos.y > 175;
-  const hoverTop = hoverAbove ? tooltipPos.y - 16 : tooltipPos.y + 22;
+  const handleClearFilters = () => {
+    setEntityFilter('ALL');
+    setPriorityFilter('ALL');
+    setActivityFilter('ALL');
+    setSelectedAgentFilterId('ALL');
+    setShowCompleted(false);
+    onConvScopeChange?.('default');
+    onResetFilters?.();
+  };
 
-  if (webglError) {
-    return (
-      <div className="w-full h-full flex items-center justify-center bg-[#FAFAF8] p-6">
-        <div className="max-w-sm p-5 rounded-xl bg-white border border-[#E5E4DF] text-center space-y-2 shadow-sm">
-          <p className="text-sm font-bold text-[#0D1B3D]">Rendu 3D indisponible sur ce navigateur</p>
-          <p className="text-xs text-slate-500">
-            Activez l&apos;accélération matérielle WebGL ou utilisez l&apos;onglet Boîte de réception.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const zoomTier = getZoomTier(zoom);
+  const focusedAgentId =
+    !isAgentContext
+      ? hoveredAgentId ||
+        (selectedAgentFilterId !== 'ALL' && selectedAgentFilterId !== 'UNASSIGNED'
+          ? selectedAgentFilterId
+          : null)
+      : null;
+  const focusedConvId = hoveredNodeId || (isDrawerOpen && !activeTicketId ? activeConversationId : null);
+  const focusedTicketId = hoveredTicketId || activeTicketId || null;
+
+  // Cross-entity relationship focus (selecting/hovering a conversation highlights its tickets and vice versa)
+  const focusedLinkedConvId = useMemo(() => {
+    if (!focusedTicketId) return null;
+    const tNode = fullLayout.ticketNodes.find((t) => t.id === focusedTicketId);
+    return tNode?.conversationId || null;
+  }, [focusedTicketId, fullLayout.ticketNodes]);
+
+  const focusedLinkedTicketIds = useMemo(() => {
+    const set = new Set<string>();
+    const targetConvId = focusedConvId || focusedLinkedConvId;
+    if (!targetConvId) return set;
+    for (const t of fullLayout.ticketNodes) {
+      if (t.conversationId === targetConvId) set.add(t.id);
+    }
+    return set;
+  }, [focusedConvId, focusedLinkedConvId, fullLayout.ticketNodes]);
+
+  const zoneCounts = useMemo(() => {
+    let priority = 0;
+    let active = 0;
+    let secondary = 0;
+    for (const n of visibleNodes) {
+      if (n.zone === 'priority') priority++;
+      else if (n.zone === 'active') active++;
+      else secondary++;
+    }
+    for (const t of visibleTicketNodes) {
+      if (t.zone === 'priority') priority++;
+      else if (t.zone === 'active') active++;
+      else secondary++;
+    }
+    return {
+      priority,
+      active,
+      secondary,
+      conversations: visibleNodes.length,
+      tickets: visibleTicketNodes.length,
+      unassignedTickets: visibleTicketNodes.filter((t) => t.isUnassigned && !t.isResolved).length,
+    };
+  }, [visibleNodes, visibleTicketNodes]);
 
   return (
-    <div
-      className="relative w-full h-full overflow-hidden select-none"
-      style={{
-        background:
-          'radial-gradient(circle at 50% 45%, #FFFFFF 0%, #FAFAF8 65%, #F2F0E8 100%)',
-      }}
-    >
-      {/* Three.js Calm Architectural 3D Stage */}
+    <div className="relative w-full h-full overflow-hidden zalisk-spatial-dot-field select-none">
+      {/* 1. Îlot flottant rétractable (replié par défaut pour 100% d'espace canvas — raccourci '/') */}
       <div
-        ref={containerRef}
-        className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
-      />
-
-      {/* Projected Non-Overlapping Administrative Name Pills */}
-      <div className="absolute inset-0 pointer-events-none z-10 overflow-hidden">
-        {projectedLabels.map((lbl) => (
-          <div
-            key={lbl.id}
-            style={{
-              left: `${lbl.x}px`,
-              top: `${lbl.y}px`,
-              transform: `translate(-50%, 16px) scale(${lbl.isSelected ? 1 : lbl.depthScale})`,
-            }}
-            className="absolute transition-transform duration-75"
-          >
-            <div
-              className={`px-2 py-0.5 rounded-md text-[10.5px] whitespace-nowrap border shadow-xs flex items-center gap-1.5 ${
-                lbl.isSelected
-                  ? 'bg-[#0D1B3D] text-white border-[#0D1B3D] font-semibold shadow-sm'
-                  : lbl.isSearchMatch
-                  ? 'bg-[#ECFDF5] text-[#0D1B3D] border-[#22C55E]/60 font-semibold'
-                  : 'bg-white/95 text-[#0D1B3D] border-[#E5E4DF] font-medium'
-              }`}
+        data-pulse-chrome="true"
+        className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none"
+      >
+        {!filtersExpanded ? (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-white/92 backdrop-blur-md border border-[#E5E4DF] rounded-full pl-2 pr-2.5 py-1 shadow-[0_4px_18px_rgba(13,27,61,0.06)]">
+            <button
+              type="button"
+              onClick={() => {
+                setFiltersExpanded(true);
+                setTimeout(() => searchInputRef.current?.focus(), 40);
+              }}
+              aria-expanded={false}
+              aria-label="Ouvrir la recherche et les filtres Pulse"
+              className="h-7 px-2.5 rounded-full bg-[#0D1B3D] hover:bg-[#162854] text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              {lbl.unreadCount > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] shrink-0" />
-              )}
-              <span>
-                {lbl.customerName.length > 16
-                  ? `${lbl.customerName.slice(0, 15)}…`
-                  : lbl.customerName}
-              </span>
-              {lbl.isTyping ? (
-                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[9px] font-bold animate-pulse">
-                  écrit…
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Rechercher &amp; filtrer</span>
+              {activeFilterCount > 0 ? (
+                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-bold tabular-nums">
+                  {activeFilterCount}
                 </span>
               ) : (
-                lbl.unreadCount > 0 && (
-                  <span className="px-1 rounded-full bg-[#22C55E] text-white text-[9px] font-bold tabular-nums leading-tight">
-                    {lbl.unreadCount > 99 ? '99+' : lbl.unreadCount}
-                  </span>
-                )
+                <kbd className="hidden sm:inline-block ml-0.5 px-1.5 rounded bg-white/15 text-[10px] font-mono opacity-85">
+                  /
+                </kbd>
               )}
-            </div>
-          </div>
-        ))}
-      </div>
+            </button>
 
-      {/* HUD flottant Recherche & Filtres (haut gauche) */}
-      <div className="absolute top-3 left-3 right-3 sm:right-auto z-20 flex flex-wrap items-center gap-2 pointer-events-none">
-        {(onSearchTermChange || onStatusFilterChange) && (
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-white/95 backdrop-blur-sm border border-[#E5E4DF] shadow-sm max-w-full">
-            {onSearchTermChange && (
-              <div className="relative w-44 sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Rechercher client, #ticket…"
-                  value={searchTerm}
-                  onChange={(e) => onSearchTermChange(e.target.value)}
-                  className="w-full h-7 pl-8 pr-2.5 bg-[#FAFAF8] border border-[#E5E4DF] rounded-lg text-xs text-[#0D1B3D] placeholder:text-slate-400 focus:outline-none focus:border-[#0D1B3D] focus:bg-white transition-colors"
-                />
-              </div>
-            )}
+            <div className="w-px h-4 bg-[#E5E4DF] mx-0.5 hidden sm:block" />
 
-            {onStatusFilterChange && (
-              <div className="hidden lg:flex items-center gap-1">
-                {[
-                  { id: 'ALL', label: 'Toutes' },
-                  { id: 'UNREAD', label: `Non lues (${totalUnreadCount})` },
-                  { id: 'ACTIVE', label: 'En cours' },
-                  { id: 'WAITING_CUSTOMER', label: 'Attente' },
-                  { id: 'RESOLVED', label: 'Résolues' },
-                ].map((filter) => (
-                  <button
-                    key={filter.id}
-                    type="button"
-                    onClick={() => onStatusFilterChange(filter.id)}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      statusFilter === filter.id
-                        ? 'bg-[#0D1B3D] text-white font-semibold'
-                        : 'text-slate-600 hover:text-[#0D1B3D] hover:bg-[#F4F3EF]'
-                    }`}
-                  >
-                    {filter.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+            {/* Compteurs live cliquables ultra-sobres */}
+            <button
+              type="button"
+              onClick={() =>
+                setPriorityFilter((cur) => (cur === 'PRIORITY' ? 'ALL' : 'PRIORITY'))
+              }
+              className={`h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors tabular-nums ${
+                priorityFilter === 'PRIORITY'
+                  ? 'bg-rose-50 text-rose-700 border border-rose-200 font-semibold'
+                  : 'text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F5F4F0]'
+              }`}
+              title="Filtrer sur les demandes prioritaires"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  zoneCounts.priority > 0 ? 'bg-rose-600' : 'bg-[#CBD5E1]'
+                }`}
+              />
+              <span>{zoneCounts.priority} prioritaire{zoneCounts.priority > 1 ? 's' : ''}</span>
+            </button>
 
-        {(searchTerm.trim() || statusFilter !== 'ALL') && (
-          <div className="pointer-events-auto flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/95 backdrop-blur-sm border border-[#E5E4DF] text-[11px] text-[#0D1B3D] shadow-sm">
-            <span className="font-medium tabular-nums">
-              {searchMatchesCount === 0
-                ? 'Aucun résultat'
-                : `${searchMatchesCount} dossier${searchMatchesCount > 1 ? 's' : ''}`}
+            <span className="hidden md:inline text-[#D8D6CE]">·</span>
+
+            <span className="hidden md:inline-flex items-center gap-1.5 px-1.5 text-[11.5px] text-[#4B5563] tabular-nums">
+              <span>{zoneCounts.conversations} conv.</span>
+              <span className="text-[#D8D6CE]">·</span>
+              <span>{zoneCounts.tickets} ticket{zoneCounts.tickets > 1 ? 's' : ''}</span>
             </span>
-            {onResetFilters && (
+
+            {completedCount > 0 && (
+              <>
+                <div className="w-px h-4 bg-[#E5E4DF] mx-0.5 hidden sm:block" />
+                <button
+                  type="button"
+                  onClick={() => setShowCompleted((v) => !v)}
+                  className={`h-7 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors tabular-nums ${
+                    showCompleted
+                      ? 'bg-[#0D1B3D]/10 text-[#0D1B3D] font-semibold'
+                      : 'text-[#6B7280] hover:text-[#0D1B3D] hover:bg-[#F5F4F0]'
+                  }`}
+                  title={
+                    showCompleted
+                      ? 'Masquer les conversations résolues et tickets clôturés'
+                      : 'Afficher aussi les conversations résolues et tickets clôturés'
+                  }
+                >
+                  <Archive className="w-3 h-3" />
+                  <span>Terminés ({completedCount})</span>
+                </button>
+              </>
+            )}
+
+            {hasAnyFilter && (
               <button
                 type="button"
-                onClick={onResetFilters}
-                className="font-semibold text-slate-500 hover:text-[#0D1B3D] underline cursor-pointer"
+                onClick={handleClearFilters}
+                aria-label="Réinitialiser les filtres"
+                title="Réinitialiser les filtres"
+                className="w-7 h-7 rounded-full text-[#6B7280] hover:text-[#0D1B3D] hover:bg-[#F5F4F0] inline-flex items-center justify-center cursor-pointer"
               >
-                Réinitialiser
+                <RotateCcw className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-        )}
-      </div>
+        ) : (
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-white/96 backdrop-blur-md border border-[#D8D6CE] rounded-2xl px-3 py-2 shadow-[0_8px_28px_rgba(13,27,61,0.10)]">
+            {/* Sélecteur unifié d'entités (Tout / Conversations / Tickets) */}
+            <div
+              role="group"
+              aria-label="Type d'éléments"
+              className="inline-flex items-center p-0.5 rounded-lg bg-[#F5F4F0] border border-[#E5E4DF]"
+            >
+              {(
+                [
+                  { id: 'ALL', label: 'Tout' },
+                  { id: 'CONVERSATIONS', label: 'Conv.' },
+                  { id: 'TICKETS', label: 'Tickets' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setEntityFilter(opt.id)}
+                  className={`h-6 px-2.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                    entityFilter === opt.id
+                      ? 'bg-[#0D1B3D] text-white'
+                      : 'text-[#4B5563] hover:text-[#0D1B3D]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
-      {/* Contrôles caméra sobres (haut droite) */}
-      <div className="absolute top-14 sm:top-3 right-3 z-20 flex items-center gap-0.5 p-1 rounded-lg bg-white/95 backdrop-blur-sm border border-[#E5E4DF] text-[#0D1B3D] shadow-sm">
-        <button
-          type="button"
-          onClick={() => handleZoomStep(0.78)}
-          className="p-1.5 rounded-md text-slate-500 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] transition-colors cursor-pointer"
-          title="Zoom avant"
-          aria-label="Zoom avant"
-        >
-          <ZoomIn className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => handleZoomStep(1.26)}
-          className="p-1.5 rounded-md text-slate-500 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] transition-colors cursor-pointer"
-          title="Zoom arrière"
-          aria-label="Zoom arrière"
-        >
-          <ZoomOut className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={handleFitView}
-          className="px-2 py-1 rounded-md text-slate-600 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-medium"
-          title="Cadrer toutes les conversations"
-          aria-label="Ajuster la vue"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Vue globale</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setAutoRotate((v) => !v)}
-          className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-            autoRotate
-              ? 'text-[#0D1B3D] bg-[#F4F3EF] hover:bg-[#E5E4DF]/70'
-              : 'text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EF]'
-          }`}
-          title={autoRotate ? 'Arrêter la rotation' : 'Rotation lente'}
-          aria-label="Basculer la rotation"
-        >
-          <RotateCw className="w-3.5 h-3.5" />
-        </button>
-        <div className="w-px h-4 bg-[#E5E4DF] mx-0.5" />
-        <button
-          type="button"
-          onClick={toggleSound}
-          className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-            soundEnabled
-              ? 'text-[#15803D] bg-[#ECFDF5] hover:bg-[#DCFCE7]'
-              : 'text-slate-400 hover:text-[#0D1B3D] hover:bg-[#F4F3EF]'
-          }`}
-          title={soundEnabled ? 'Alertes sonores activées' : 'Alertes sonores coupées'}
-          aria-label="Activer ou couper le son"
-        >
-          {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-        </button>
-      </div>
-
-      {/* Légende administrative sobre */}
-      <div className="absolute bottom-3 left-3 z-20 hidden sm:flex items-center gap-3 px-3 py-1.5 rounded-lg bg-white/95 backdrop-blur-sm border border-[#E5E4DF] text-[11px] text-slate-600 shadow-sm pointer-events-none">
-        <span className="inline-flex items-center gap-1.5 font-semibold text-[#0D1B3D]">
-          <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
-          <span className="tabular-nums">{conversations.length}</span> conversations
-          {totalUnreadCount > 0 && (
-            <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-[#ECFDF5] text-[#15803D] border border-[#BBF7D0] text-[10px] font-bold tabular-nums">
-              {totalUnreadCount} non lue{totalUnreadCount > 1 ? 's' : ''}
-            </span>
-          )}
-        </span>
-        <span className="w-px h-3 bg-[#E5E4DF]" />
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full border-2 border-[#D97706] bg-white" />
-          À traiter
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full border-2 border-[#1E3A8A] bg-white" />
-          En cours
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full border-2 border-[#64748B] bg-white" />
-          Attente
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full border-2 border-[#15803D] bg-white" />
-          Résolue
-        </span>
-      </div>
-
-      {/* Carte d'action rapide du nœud sélectionné */}
-      {selectedConversation && !isDrawerOpen && onOpenConversation && (
-        <div className="absolute bottom-3 right-3 left-3 sm:left-auto z-20 sm:max-w-sm p-3 rounded-xl bg-white/95 backdrop-blur-sm border border-[#E5E4DF] shadow-lg flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-[#0D1B3D] truncate">
-                {selectedConversation.customerName}
-              </span>
-              {selectedConversation.lastMessageAt && (
-                <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
-                  {formatClockTimeFr(selectedConversation.lastMessageAt)}
-                </span>
+            {/* Recherche locale (retrouve aussi les terminés) */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchTerm}
+                onChange={(e) => onSearchTermChange?.(e.target.value)}
+                placeholder={
+                  isAgentContext ? 'Rechercher dans mes dossiers…' : 'Rechercher client, TK-…'
+                }
+                aria-label="Rechercher une conversation dans Pulse"
+                className="h-7 w-44 sm:w-52 pl-8 pr-6 rounded-lg bg-[#FAFAF8] border border-[#E5E4DF] text-[12px] text-[#0D1B3D] placeholder:text-[#6B7280] focus:outline-none focus:border-[#0D1B3D] focus:bg-white transition-colors"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => onSearchTermChange?.('')}
+                  aria-label="Effacer la recherche"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#0D1B3D] cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
               )}
             </div>
-            <p className="text-[11px] text-slate-600 truncate mt-0.5">
-              {getConversationPreview(selectedConversation) || 'Conversation sélectionnée'}
-            </p>
+
+            {/* Périmètre strictement borné au contexte */}
+            {onConvScopeChange && (
+              <select
+                value={convScope}
+                onChange={(e) =>
+                  onConvScopeChange(e.target.value as 'default' | 'mine' | 'shared' | 'unassigned' | 'ai')
+                }
+                aria-label="Périmètre"
+                className="h-7 px-2 rounded-lg bg-white border border-[#E5E4DF] text-[11.5px] font-medium text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
+              >
+                {isAgentContext ? (
+                  <>
+                    <option value="default">Mes dossiers</option>
+                    <option value="ai">Supervision IA</option>
+                    <option value="shared">Partagées avec moi</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="default">Toutes</option>
+                    <option value="ai">Supervision IA</option>
+                    <option value="mine">À moi</option>
+                    <option value="unassigned">Non assignées</option>
+                    <option value="shared">Partagées</option>
+                  </>
+                )}
+              </select>
+            )}
+
+            {/* Statut */}
+            <select
+              value={statusFilter}
+              onChange={(e) => onStatusFilterChange?.(e.target.value)}
+              aria-label="Filtrer par statut"
+              className="h-7 px-2 rounded-lg bg-white border border-[#E5E4DF] text-[11.5px] font-medium text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
+            >
+              <option value="ALL">Actifs (par défaut)</option>
+              <option value="ACTIVE">Actifs / Ouverts</option>
+              {!isAgentContext && <option value="PENDING_ASSIGNMENT">Non attribués</option>}
+              <option value="IN_PROGRESS">En cours (tickets)</option>
+              <option value="UNREAD">Non lues</option>
+              <option value="WAITING_CUSTOMER">Attente client</option>
+              <option value="RESOLVED">Résolus / Clôturés</option>
+            </select>
+
+            {/* Priorité */}
+            <select
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value as 'ALL' | 'PRIORITY' | 'NORMAL')}
+              aria-label="Filtrer par priorité"
+              className="hidden sm:block h-7 px-2 rounded-lg bg-white border border-[#E5E4DF] text-[11.5px] font-medium text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
+            >
+              <option value="ALL">{isAgentContext ? 'Toute urgence' : 'Toutes priorités'}</option>
+              <option value="PRIORITY">{isAgentContext ? 'À répondre / Prioritaires' : 'Prioritaires'}</option>
+              <option value="NORMAL">Standard</option>
+            </select>
+
+            {/* Activité récente */}
+            <select
+              value={activityFilter}
+              onChange={(e) => setActivityFilter(e.target.value as 'ALL' | 'RECENT')}
+              aria-label="Filtrer par activité"
+              className="hidden md:block h-7 px-2 rounded-lg bg-white border border-[#E5E4DF] text-[11.5px] font-medium text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
+            >
+              <option value="ALL">Toute activité</option>
+              <option value="RECENT">Actives (30 min)</option>
+            </select>
+
+            {/* Filtre par conseiller : EXCLUSIVEMENT en contexte Workspace */}
+            {!isAgentContext && fullLayout.agents.length > 0 && (
+              <select
+                value={selectedAgentFilterId}
+                onChange={(e) => setSelectedAgentFilterId(e.target.value)}
+                aria-label="Filtrer par conseiller"
+                className="hidden lg:block h-7 px-2 rounded-lg bg-white border border-[#E5E4DF] text-[11.5px] font-medium text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer max-w-[150px]"
+              >
+                <option value="ALL">Tous les conseillers</option>
+                <option value="UNASSIGNED">Sans responsable</option>
+                {fullLayout.agents.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {ag.shortName} ({ag.activeConversations}/{ag.maxCapacity})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {/* Toggle Terminés (résolus / clôturés) */}
+            {completedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowCompleted((v) => !v)}
+                className={`h-7 px-2.5 rounded-lg border text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors tabular-nums ${
+                  showCompleted
+                    ? 'bg-[#0D1B3D] text-white border-[#0D1B3D]'
+                    : 'bg-[#FAFAF8] text-[#4B5563] border-[#E5E4DF] hover:text-[#0D1B3D]'
+                }`}
+              >
+                <Archive className="w-3 h-3" />
+                <span>Terminés ({completedCount})</span>
+              </button>
+            )}
+
+            {hasAnyFilter && (
+              <button
+                type="button"
+                onClick={handleClearFilters}
+                className="h-7 px-2 rounded-lg text-[11.5px] font-medium text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F5F4F0] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span className="hidden md:inline">Réinitialiser</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setFiltersExpanded(false)}
+              aria-label="Replier la barre de filtres"
+              title="Replier (Échap)"
+              className="w-7 h-7 rounded-lg text-[#6B7280] hover:text-[#0D1B3D] hover:bg-[#F5F4F0] inline-flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
+        )}
+
+        {/* Bascule mobile accessible (Carte / Liste tactile) */}
+        <div className="pointer-events-auto flex md:hidden items-center bg-white/90 backdrop-blur-md border border-[#E5E5E0] rounded-lg p-0.5 shadow-sm">
           <button
             type="button"
-            onClick={() => onOpenConversation(selectedConversation.id)}
-            className="h-8 px-3 rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+            onClick={() => setMobileListMode(false)}
+            className={`h-7 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+              !mobileListMode ? 'bg-[#0D1B3D] text-white' : 'text-[#4B5563]'
+            }`}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
-            <span>Ouvrir le fil</span>
+            <Layers className="w-3.5 h-3.5" />
+            <span>Carte</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileListMode(true)}
+            className={`h-7 px-2 rounded text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+              mobileListMode ? 'bg-[#0D1B3D] text-white' : 'text-[#4B5563]'
+            }`}
+          >
+            <List className="w-3.5 h-3.5" />
+            <span>Liste</span>
           </button>
         </div>
-      )}
+      </div>
 
-      {/* État vide */}
-      {conversations.length === 0 && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
-          <div className="px-5 py-4 rounded-xl bg-white/95 border border-[#E5E4DF] text-center shadow-sm max-w-xs">
-            <p className="text-xs font-bold text-[#0D1B3D]">Aucune conversation active</p>
-            <p className="text-[11px] text-slate-500 mt-1">
-              Les nouvelles demandes clients apparaîtront ici dès leur arrivée.
-            </p>
-          </div>
+      {/* Feedback discret d'attribution serveur */}
+      {assignToast && (
+        <div
+          role="status"
+          className={`absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-2 rounded-lg border text-[12px] font-medium shadow-md flex items-center gap-2 ${
+            assignToast.type === 'success'
+              ? 'bg-white border-[#D1FAE5] text-[#047857]'
+              : 'bg-white border-rose-200 text-rose-700'
+          }`}
+        >
+          <span>{assignToast.text}</span>
         </div>
       )}
 
-      {/* Info-bulle au survol */}
-      {hoveredSnapshot && (
-        <div
-          className="absolute z-30 pointer-events-none px-3 py-2.5 rounded-xl bg-white border border-[#E5E4DF] text-[#0D1B3D] shadow-lg w-64"
-          style={{
-            left: `${clampedHoverX}px`,
-            top: `${hoverTop}px`,
-            transform: hoverAbove ? 'translate(-50%, -100%)' : 'translate(-50%, 0%)',
-          }}
-        >
-          <div className="flex items-center justify-between gap-2 mb-1">
-            <span className="text-xs font-bold text-[#0D1B3D] truncate">
-              {hoveredSnapshot.customerName}
-            </span>
-            <StatusPill status={hoveredSnapshot.status} size="sm" />
-          </div>
-
-          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 font-medium mb-1.5">
-            <span className="truncate">
-              {hoveredSnapshot.category}
-              {hoveredSnapshot.ticketRef && (
-                <span className="ml-1.5 text-[#0D1B3D] font-mono font-semibold">
-                  {hoveredSnapshot.ticketRef}
-                </span>
-              )}
-            </span>
-            {hoveredSnapshot.lastMessageAt && (
-              <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
-                {formatClockTimeFr(hoveredSnapshot.lastMessageAt)}
-              </span>
-            )}
-          </div>
-
-          {hoveredSnapshot.lastMessage ? (
-            <p className="text-[11px] text-slate-600 line-clamp-2 leading-relaxed bg-[#FAFAF8] px-2.5 py-1.5 rounded-lg border border-[#E5E4DF]">
-              {hoveredSnapshot.lastMessage}
-            </p>
+      {/* 2. Alternative mobile accessible (Conversations + Tickets) */}
+      {mobileListMode ? (
+        <div className="md:hidden w-full h-full overflow-y-auto pt-16 pb-20 px-3 space-y-2">
+          {visibleNodes.length === 0 && visibleTicketNodes.length === 0 ? (
+            <div className="py-16 text-center text-xs text-[#6B7280]">
+              Aucun élément ne correspond aux filtres.
+            </div>
           ) : (
-            <p className="text-[11px] text-slate-400 italic bg-[#FAFAF8] px-2.5 py-1.5 rounded-lg border border-[#E5E4DF]">
-              Aucun aperçu de message disponible
-            </p>
+            <>
+              {visibleNodes.map((node) => (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectConversation(node.id);
+                    onOpenConversation?.(node.id);
+                  }}
+                  className="w-full text-left p-3 rounded-xl bg-white border border-[#E5E5E0] active:scale-[0.99] transition-transform space-y-1 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-[#0D1B3D] truncate">
+                      {node.conversation.customerName}
+                    </span>
+                    <span className="text-[11px] text-[#6B7280] tabular-nums shrink-0">
+                      {formatRelativeTimeFr(getConversationLastTimestamp(node.conversation))}
+                    </span>
+                  </div>
+                  <p className="text-[12px] text-[#4B5563] line-clamp-1">
+                    {node.isTyping
+                      ? 'Le client écrit…'
+                      : getConversationPreview(node.conversation) || 'Aucun message'}
+                  </p>
+                  <div className="flex items-center justify-between text-[11px] text-[#6B7280]">
+                    <span>
+                      {isAgentContext
+                        ? node.isSharedWithMe
+                          ? node.myAccessLevel === 'READ_ONLY'
+                            ? 'Partagée · Lecture seule'
+                            : 'Partagée · Contribution'
+                          : node.needsMyReply
+                          ? 'Réponse attendue'
+                          : 'En suivi'
+                        : node.assignedAgentName || 'Non assignée'}
+                    </span>
+                    {node.unreadCount > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#0D1B3D] text-white text-[10px] font-semibold tabular-nums">
+                        {node.unreadCount}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              ))}
+
+              {visibleTicketNodes.map((tNode) => {
+                const prio = getTicketPriorityAccent(tNode.ticket.priority);
+                return (
+                  <button
+                    key={`t-${tNode.id}`}
+                    type="button"
+                    onClick={() => onSelectTicket?.(tNode)}
+                    className={`w-full text-left p-3 rounded-lg bg-white border border-[#E5E5E0] ${prio.rail} active:scale-[0.99] transition-transform space-y-1 cursor-pointer`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-[#0D1B3D]">
+                        <FolderKanban className="w-3 h-3" />
+                        <span>{tNode.ticket.reference}</span>
+                      </span>
+                      <span className="text-[11px] text-[#6B7280]">
+                        {getTicketStatusShortLabel(tNode.ticket.status)}
+                      </span>
+                    </div>
+                    <p className="text-[13px] font-semibold text-[#0D1B3D] truncate">
+                      {tNode.ticket.title}
+                    </p>
+                    <div className="flex items-center justify-between text-[11px] text-[#6B7280]">
+                      <span className="truncate">{tNode.ticket.customerName}</span>
+                      <span className="shrink-0">
+                        {tNode.assignedAgentName || 'Non attribué'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+      ) : (
+        /* 3. Espace spatial 2D fluide */
+        <div
+          ref={viewportRef}
+          onWheel={handleWheel}
+          onPointerDown={handleCanvasPointerDown}
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={handleCanvasPointerUp}
+          onPointerLeave={handleCanvasPointerUp}
+          className={`w-full h-full relative overflow-hidden ${
+            dragState?.committed
+              ? 'cursor-grabbing'
+              : isPanning
+              ? 'cursor-grabbing'
+              : 'cursor-grab'
+          }`}
+        >
+          {visibleNodes.length === 0 &&
+          visibleTicketNodes.length === 0 ? (
+            <div className="w-full h-full flex flex-col items-center justify-center p-8 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-white border border-[#E5E4DF] text-[#0D1B3D] flex items-center justify-center mb-3.5 shadow-[0_2px_10px_rgba(13,27,61,0.05)]">
+                {completedCount > 0 && !hasAnyFilter ? (
+                  <CheckCircle2 className="w-5 h-5 text-[#0D1B3D]" />
+                ) : (
+                  <MessageSquare className="w-5 h-5" />
+                )}
+              </div>
+              <h3 className="font-display text-[15px] font-semibold text-[#0D1B3D]">
+                {hasAnyFilter
+                  ? 'Aucun résultat pour ces filtres'
+                  : completedCount > 0
+                  ? 'Activité calme — tout est traité'
+                  : 'Aucune demande active dans Pulse'}
+              </h3>
+              <p className="text-[12.5px] text-[#6B7280] max-w-sm mt-1 leading-relaxed">
+                {hasAnyFilter
+                  ? 'Ajustez ou réinitialisez vos filtres pour afficher les échanges et tickets.'
+                  : completedCount > 0
+                  ? `${completedCount} dossier${completedCount > 1 ? 's' : ''} résolu${completedCount > 1 ? 's' : ''} ou clôturé${completedCount > 1 ? 's' : ''} masqué${completedCount > 1 ? 's' : ''} automatiquement pour garder votre espace clair.`
+                  : 'Les conversations clients et tickets actifs apparaîtront ici en temps réel.'}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {completedCount > 0 && !showCompleted && (
+                  <button
+                    type="button"
+                    data-pulse-chrome="true"
+                    onClick={() => setShowCompleted(true)}
+                    className="h-8 px-3.5 rounded-lg bg-[#0D1B3D] hover:bg-[#162854] text-white text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Voir les terminés ({completedCount})</span>
+                  </button>
+                )}
+                {hasAnyFilter && (
+                  <button
+                    type="button"
+                    data-pulse-chrome="true"
+                    onClick={handleClearFilters}
+                    className="h-8 px-3 rounded-lg bg-white border border-[#D8D6CE] hover:bg-[#F5F4F0] text-[12px] font-medium text-[#0D1B3D] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Réinitialiser les filtres</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div
+              className="absolute top-0 left-0 origin-top-left"
+              style={{
+                width: PULSE_WORLD_WIDTH,
+                height: PULSE_WORLD_HEIGHT,
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                transition:
+                  isPanning || prefersReducedMotion
+                    ? 'none'
+                    : 'transform 140ms cubic-bezier(0.16, 1, 0.3, 1)',
+              }}
+            >
+              {/* Couche SVG : Zones circulaires douces de la constellation + Liens métier Spotlight */}
+              <svg
+                width={PULSE_WORLD_WIDTH}
+                height={PULSE_WORLD_HEIGHT}
+                viewBox={`0 0 ${PULSE_WORLD_WIDTH} ${PULSE_WORLD_HEIGHT}`}
+                className="absolute inset-0 pointer-events-none overflow-visible"
+                aria-hidden="true"
+              >
+                <defs>
+                  {fullLayout.zones.map((z) => {
+                    const gradColor =
+                      z.id === 'priority'
+                        ? '#0D1B3D'
+                        : z.id === 'active'
+                        ? '#3B4D7A'
+                        : '#64748B';
+                    const peakOpacity =
+                      z.id === 'priority' ? 0.065 : z.id === 'active' ? 0.05 : 0.04;
+                    return (
+                      <radialGradient
+                        key={`grad-${z.id}`}
+                        id={`pulse-zone-grad-${z.id}`}
+                        cx="50%"
+                        cy="50%"
+                        r="50%"
+                      >
+                        <stop offset="0%" stopColor={gradColor} stopOpacity={peakOpacity} />
+                        <stop offset="68%" stopColor={gradColor} stopOpacity={peakOpacity * 0.35} />
+                        <stop offset="100%" stopColor={gradColor} stopOpacity={0} />
+                      </radialGradient>
+                    );
+                  })}
+                </defs>
+
+                {fullLayout.zones.map((z) => {
+                  const zCount =
+                    z.id === 'priority'
+                      ? zoneCounts.priority
+                      : z.id === 'active'
+                      ? zoneCounts.active
+                      : zoneCounts.secondary;
+                  return (
+                    <g key={z.id}>
+                      <ellipse
+                        cx={z.cx}
+                        cy={z.cy}
+                        rx={z.rx}
+                        ry={z.ry}
+                        fill={`url(#pulse-zone-grad-${z.id})`}
+                      />
+                      <text
+                        x={z.cx}
+                        y={z.cy - z.ry + 26}
+                        textAnchor="middle"
+                        fill={z.id === 'priority' ? '#0D1B3D' : '#6B7280'}
+                        fillOpacity={z.id === 'priority' ? 0.72 : 0.65}
+                        fontSize="11"
+                        fontWeight="600"
+                        letterSpacing="0.08em"
+                        style={{ textTransform: 'uppercase' }}
+                      >
+                        {z.label} · {zCount}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {visibleEdges.map((edge) => {
+                  const isConvTicket = edge.kind === 'conversation-ticket';
+                  const isTicketEdge =
+                    edge.kind === 'ticket-primary' || edge.kind === 'ticket-shared';
+                  const isHighlighted = isConvTicket
+                    ? edge.conversationId === focusedConvId ||
+                      edge.ticketId === focusedTicketId ||
+                      (Boolean(focusedLinkedConvId) && edge.conversationId === focusedLinkedConvId)
+                    : isTicketEdge
+                    ? edge.ticketId === focusedTicketId ||
+                      edge.agentId === focusedAgentId ||
+                      (edge.ticketId ? focusedLinkedTicketIds.has(edge.ticketId) : false)
+                    : edge.conversationId === focusedConvId ||
+                      edge.conversationId === focusedLinkedConvId ||
+                      edge.agentId === focusedAgentId;
+                  const hasAnyFocus = Boolean(focusedConvId || focusedTicketId || focusedAgentId);
+                  const isDimmed = hasAnyFocus && !isHighlighted;
+                  const isPrimary = edge.kind === 'primary' || edge.kind === 'ticket-primary';
+                  const isProposed = edge.kind === 'proposed';
+
+                  return (
+                    <path
+                      key={edge.id}
+                      d={edge.path}
+                      fill="none"
+                      stroke={
+                        isConvTicket
+                          ? isHighlighted
+                            ? '#0D1B3D'
+                            : '#64748B'
+                          : isProposed
+                          ? isHighlighted
+                            ? '#B45309'
+                            : '#D97706'
+                          : isHighlighted
+                          ? isPrimary
+                            ? '#0D1B3D'
+                            : '#475569'
+                          : isPrimary
+                          ? '#CBCBC4'
+                          : '#CBD5E1'
+                      }
+                      strokeWidth={
+                        isConvTicket
+                          ? isHighlighted
+                            ? 2
+                            : 1.35
+                          : isHighlighted
+                          ? isPrimary
+                            ? 1.85
+                            : 1.5
+                          : isPrimary
+                          ? 1.15
+                          : 1.1
+                      }
+                      strokeDasharray={
+                        isConvTicket
+                          ? '2 3'
+                          : isPrimary
+                          ? undefined
+                          : isProposed
+                          ? '5 4'
+                          : '4 4'
+                      }
+                      strokeOpacity={
+                        isDimmed
+                          ? 0.16
+                          : isHighlighted
+                          ? 0.94
+                          : isConvTicket
+                          ? 0.72
+                          : isProposed
+                          ? 0.78
+                          : 0.62
+                      }
+                      style={{ transition: 'stroke-opacity 180ms ease, stroke 180ms ease' }}
+                    />
+                  );
+                })}
+              </svg>
+
+              {/* MODE AGENT : Hub personnel central ("Mon poste" + contrôle direct de disponibilité) */}
+              {isAgentContext && fullLayout.selfAgent && (
+                <div
+                  data-pulse-interactive="true"
+                  style={{
+                    transform: `translate3d(${fullLayout.selfAgent.x}px, ${fullLayout.selfAgent.y}px, 0) translate(-50%, -50%)`,
+                  }}
+                  className="absolute top-0 left-0 z-15 w-[240px] rounded-2xl bg-white border border-[#0D1B3D]/20 shadow-[0_8px_28px_rgba(13,27,61,0.08)] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="relative shrink-0">
+                      <div className="w-9 h-9 rounded-xl bg-[#0D1B3D] text-white flex items-center justify-center text-[12px] font-semibold">
+                        {fullLayout.selfAgent.initials}
+                      </div>
+                      <span
+                        className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-white ${getReadinessDotClass(
+                          fullLayout.selfAgent.readiness
+                        )}`}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#6B7280] leading-none">
+                        Mon poste
+                      </p>
+                      <p className="text-[13px] font-semibold text-[#0D1B3D] truncate mt-1 leading-tight">
+                        {fullLayout.selfAgent.name}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-mono font-semibold text-[#4B5563] bg-[#F3F3EF] px-1.5 py-0.5 rounded tabular-nums shrink-0">
+                      {fullLayout.selfAgent.activeConversations}/{fullLayout.selfAgent.maxCapacity}
+                      {fullLayout.selfAgent.activeTickets > 0
+                        ? ` · ${fullLayout.selfAgent.activeTickets}t`
+                        : ''}
+                    </span>
+                  </div>
+
+                  {/* Contrôle direct de MA disponibilité réelle */}
+                  {onUpdateMyAvailability && (
+                    <div
+                      role="group"
+                      aria-label="Ma disponibilité"
+                      className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#F3F3EF] border border-[#E5E5E0]"
+                    >
+                      {(
+                        [
+                          { id: 'AVAILABLE', label: 'Dispo', dot: 'bg-[#047857]' },
+                          { id: 'BUSY', label: 'Occupé', dot: 'bg-amber-500' },
+                          { id: 'DND', label: 'Pause', dot: 'bg-slate-400' },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = myAvailability === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={availabilityBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!selected) onUpdateMyAvailability(opt.id);
+                            }}
+                            className={`h-6 rounded-md text-[10.5px] font-medium inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-60 ${
+                              selected
+                                ? 'bg-white text-[#0D1B3D] font-semibold shadow-[0_1px_2px_rgba(13,27,61,0.08)]'
+                                : 'text-[#4B5563] hover:text-[#0D1B3D]'
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${opt.dot}`} />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {visibleNodes.length === 0 && visibleTicketNodes.length === 0 && (
+                    <p className="text-[11px] text-[#6B7280] text-center pt-0.5">
+                      {hasAnyFilter
+                        ? 'Aucun dossier pour ces filtres.'
+                        : 'Aucun dossier en cours sur votre poste.'}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {/* MODE WORKSPACE : Cible "Remettre en file libre" (visible uniquement pendant le glisser) */}
+              {!isAgentContext && dragState?.committed && dragState.currentAssignedAgentId && (
+                <div
+                  ref={unassignedDropRef}
+                  data-pulse-interactive="true"
+                  style={{
+                    transform: `translate3d(${fullLayout.unassignedAnchor.x}px, ${fullLayout.unassignedAnchor.y}px, 0) translate(-50%, -50%)`,
+                  }}
+                  className={`absolute top-0 left-0 px-3.5 py-2.5 rounded-xl border border-dashed text-[12px] font-medium transition-colors ${
+                    dragState.hoverTargetId === 'UNASSIGN'
+                      ? 'bg-[#EDF0F7] border-[#0D1B3D] text-[#0D1B3D] scale-[1.03]'
+                      : 'bg-white/90 border-[#D1D1CA] text-[#4B5563]'
+                  }`}
+                >
+                  Remettre en file libre
+                </div>
+              )}
+
+              {/* MODE WORKSPACE : Points d'ancrage collectifs des conseillers */}
+              {!isAgentContext &&
+                fullLayout.agents.map((agent) => {
+                  const isSelectedAgent = selectedAgentFilterId === agent.id;
+                  const isDropHovered =
+                    dragState?.committed && dragState.hoverTargetId === agent.id;
+                  const isDraggingAny = Boolean(dragState?.committed);
+
+                  return (
+                    <button
+                      key={agent.id}
+                      ref={(el) => {
+                        if (el) agentDropRefs.current.set(agent.id, el);
+                        else agentDropRefs.current.delete(agent.id);
+                      }}
+                      type="button"
+                      data-pulse-interactive="true"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedAgentFilterId((cur) => (cur === agent.id ? 'ALL' : agent.id));
+                      }}
+                      onMouseEnter={() => setHoveredAgentId(agent.id)}
+                      onMouseLeave={() =>
+                        setHoveredAgentId((cur) => (cur === agent.id ? null : cur))
+                      }
+                      title={`${agent.name} · ${agent.readinessLabel} (${agent.activeConversations}/${agent.maxCapacity} conv.${agent.activeTickets > 0 ? `, ${agent.activeTickets} ticket${agent.activeTickets > 1 ? 's' : ''}` : ''})`}
+                      style={{
+                        transform: `translate3d(${agent.x}px, ${agent.y}px, 0) translate(-50%, -50%)`,
+                        transition: prefersReducedMotion
+                          ? 'none'
+                          : 'transform 260ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease, background-color 140ms ease',
+                      }}
+                      className={`absolute top-0 left-0 w-[184px] px-3 py-2 rounded-xl border text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]/25 ${
+                        isDropHovered
+                          ? agent.canReceiveAuto
+                            ? 'bg-[#EDF0F7] border-[#0D1B3D] ring-2 ring-[#0D1B3D]/25 shadow-md'
+                            : 'bg-[#FEFCE8] border-amber-500 ring-2 ring-amber-400/25 shadow-md'
+                          : isSelectedAgent
+                          ? 'bg-[#0D1B3D] border-[#0D1B3D] text-white shadow-sm'
+                          : isDraggingAny
+                          ? 'bg-white border-[#0D1B3D]/30 shadow-sm'
+                          : 'bg-white/95 border-[#E5E5E0] hover:border-[#0D1B3D]/40 shadow-[0_1px_4px_rgba(13,27,61,0.04)]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className="relative shrink-0">
+                          <div
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-semibold ${
+                              isSelectedAgent
+                                ? 'bg-white/15 text-white'
+                                : 'bg-[#F3F3EF] text-[#0D1B3D]'
+                            }`}
+                          >
+                            {agent.initials}
+                          </div>
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 ${
+                              isSelectedAgent ? 'border-[#0D1B3D]' : 'border-white'
+                            } ${getReadinessDotClass(agent.readiness)}`}
+                          />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span
+                              className={`text-[12px] font-semibold truncate ${
+                                isSelectedAgent ? 'text-white' : 'text-[#0D1B3D]'
+                              }`}
+                            >
+                              {agent.shortName}
+                            </span>
+                            <span
+                              className={`text-[10.5px] font-mono tabular-nums shrink-0 ${
+                                isSelectedAgent
+                                  ? 'text-white/75'
+                                  : agent.activeConversations >= agent.maxCapacity
+                                  ? 'text-amber-700 font-semibold'
+                                  : 'text-[#6B7280]'
+                              }`}
+                            >
+                              {agent.activeConversations}/{agent.maxCapacity}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-[10.5px] truncate mt-0.5 ${
+                              isDropHovered
+                                ? agent.canReceiveAuto
+                                  ? 'text-[#047857] font-medium'
+                                  : 'text-[#713F12] font-medium'
+                                : isSelectedAgent
+                                ? 'text-white/70'
+                                : 'text-[#6B7280]'
+                            }`}
+                          >
+                            {isDropHovered
+                              ? agent.canReceiveAuto
+                                ? 'Déposer pour attribuer'
+                                : `${agent.readinessLabel} · Attribuer`
+                              : agent.activeTickets > 0
+                              ? `${agent.readinessLabel} · ${agent.activeTickets} ticket${agent.activeTickets > 1 ? 's' : ''}`
+                              : agent.readinessLabel}
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+
+              {/* Couche Nœuds de Conversations Vivants (Zoom sémantique 3 niveaux) */}
+              {visibleNodes.map((node) => {
+                const isSelected = node.id === activeConversationId && isDrawerOpen;
+                const isHovered = node.id === hoveredNodeId;
+                const isBeingDragged = dragState?.committed && dragState.conversationId === node.id;
+                const isAssigning = assigningConvId === node.id;
+                const hasRipple = Boolean(rippleByConvId[node.id]);
+                const lastTs = getConversationLastTimestamp(node.conversation);
+                const preview = getConversationPreview(node.conversation);
+                const canOpenCopilotQuick =
+                  isAgentContext &&
+                  Boolean(onOpenConversationCopilot) &&
+                  node.myAccessLevel !== 'READ_ONLY' &&
+                  !node.isResolved;
+
+                const matchesAgentFocus =
+                  !focusedAgentId ||
+                  node.assignedAgentId === focusedAgentId ||
+                  node.sharedAgentIds.includes(focusedAgentId);
+                const matchesLinkedTicketFocus =
+                  !focusedTicketId || focusedLinkedConvId === node.id;
+                const dimmed =
+                  ((Boolean(focusedAgentId) && !matchesAgentFocus) ||
+                    (Boolean(focusedTicketId) && !matchesLinkedTicketFocus)) &&
+                  !isHovered;
+
+                const surfaceClass = isSelected
+                  ? 'bg-white border-[#0D1B3D] ring-2 ring-[#0D1B3D]/20 shadow-[0_8px_24px_rgba(13,27,61,0.12)]'
+                  : node.isResolved
+                  ? 'bg-[#FAFAF8]/90 border-[#E5E5E0] text-[#6B7280]'
+                  : node.isWaitingCustomer
+                  ? 'bg-[#FBFBFA] border-[#E5E5E0]'
+                  : node.isPriority
+                  ? 'bg-white border-[#0D1B3D]/35 shadow-[0_2px_10px_rgba(13,27,61,0.06)]'
+                  : 'bg-white border-[#E5E5E0] hover:border-[#0D1B3D]/35 shadow-[0_1px_4px_rgba(13,27,61,0.04)]';
+
+                const stateDotClass = node.isResolved
+                  ? 'bg-[#9CA3AF]'
+                  : node.isWaitingCustomer
+                  ? 'bg-amber-500'
+                  : isAgentContext
+                  ? node.needsMyReply
+                    ? 'bg-[#0D1B3D]'
+                    : node.isSharedWithMe
+                    ? 'bg-indigo-500'
+                    : 'bg-[#047857]'
+                  : node.isHandoffPending || node.isUnassigned
+                  ? 'bg-[#0D1B3D]'
+                  : 'bg-[#047857]';
+
+                const footerStatusLabel = isAssigning
+                  ? null
+                  : isAgentContext
+                  ? node.isProposedToMe
+                    ? 'Reprise proposée'
+                    : node.isAiActive
+                    ? 'IA active · Lecture seule'
+                    : node.isSharedWithMe
+                    ? node.myAccessLevel === 'READ_ONLY'
+                      ? 'Partagée · Lecture seule'
+                      : 'Partagée · Contribution'
+                    : node.needsMyReply
+                    ? 'Réponse attendue'
+                    : node.isWaitingCustomer
+                    ? 'En attente client'
+                    : node.isResolved
+                    ? 'Résolue'
+                    : 'En cours'
+                  : node.proposedAgentName
+                  ? `Pressenti : ${node.proposedAgentName}`
+                  : node.isAiActive
+                  ? 'IA active'
+                  : node.isHandoffPending
+                  ? 'Relais humain attendu'
+                  : node.assignedAgentName || 'Non assignée';
+
+                return (
+                  <div
+                    key={node.id}
+                    role="button"
+                    tabIndex={0}
+                    data-pulse-interactive="true"
+                    aria-label={`Conversation avec ${node.conversation.customerName}`}
+                    onPointerDown={(e) => handleNodePointerDown(e, node)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectConversation(node.id);
+                        onOpenConversation?.(node.id);
+                      }
+                    }}
+                    onMouseEnter={() => setHoveredNodeId(node.id)}
+                    onMouseLeave={() => setHoveredNodeId((cur) => (cur === node.id ? null : cur))}
+                    style={{
+                      transform: `translate3d(${node.x}px, ${node.y}px, 0) translate(-50%, -50%)`,
+                      opacity: isBeingDragged
+                        ? 0.35
+                        : dimmed
+                        ? 0.36
+                        : node.isResolved && !isHovered && !isSelected
+                        ? 0.72
+                        : 1,
+                      transition: prefersReducedMotion
+                        ? 'opacity 140ms ease'
+                        : 'transform 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease, border-color 140ms ease',
+                    }}
+                    className={`group/node absolute top-0 left-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] ${
+                      isSelected || isHovered ? 'z-20' : node.isPriority ? 'z-10' : 'z-[5]'
+                    }`}
+                  >
+                    {/* Onde unique (one-shot) lors d'un nouveau message temps réel */}
+                    {hasRipple && !prefersReducedMotion && (
+                      <span
+                        key={rippleByConvId[node.id]}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-2 rounded-2xl border-2 border-[#047857] zalisk-pulse-once"
+                      />
+                    )}
+
+                    {/* VUE ÉLOIGNÉE */}
+                    {zoomTier === 'far' ? (
+                      <div
+                        className={`relative flex items-center gap-2 px-2.5 h-10 rounded-full border transition-colors ${surfaceClass}`}
+                      >
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${stateDotClass}`} />
+                        <span className="text-[12px] font-semibold text-[#0D1B3D] whitespace-nowrap">
+                          {node.initials}
+                        </span>
+                        {node.unreadCount > 0 && (
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#0D1B3D] text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
+                            {node.unreadCount > 9 ? '9+' : node.unreadCount}
+                          </span>
+                        )}
+                      </div>
+                    ) : zoomTier === 'medium' ? (
+                      /* VUE INTERMÉDIAIRE */
+                      <div
+                        className={`w-[218px] px-3 py-2.5 rounded-xl border transition-colors ${surfaceClass}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotClass}`} />
+                            <span
+                              className={`text-[12.5px] truncate ${
+                                node.unreadCount > 0 || node.isPriority
+                                  ? 'font-semibold text-[#0D1B3D]'
+                                  : 'font-medium text-[#0D1B3D]'
+                              }`}
+                            >
+                              {node.conversation.customerName}
+                            </span>
+                          </div>
+                          <span className="text-[10.5px] text-[#6B7280] tabular-nums shrink-0">
+                            {lastTs ? formatRelativeTimeFr(lastTs) : ''}
+                          </span>
+                        </div>
+
+                        <p
+                          className={`mt-1 text-[11.5px] truncate leading-snug ${
+                            node.isTyping
+                              ? 'text-[#047857] font-medium'
+                              : node.unreadCount > 0
+                              ? 'text-[#0D1B3D]'
+                              : 'text-[#4B5563]'
+                          }`}
+                        >
+                          {node.isTyping ? 'Le client écrit…' : preview || 'Aucun message'}
+                        </p>
+
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+                          <span
+                            className={`truncate ${
+                              isAgentContext
+                                ? node.needsMyReply
+                                  ? 'text-[#0D1B3D] font-medium'
+                                  : 'text-[#6B7280]'
+                                : node.isHandoffPending
+                                ? 'text-[#0D1B3D] font-medium'
+                                : node.assignedAgentName
+                                ? 'text-[#6B7280]'
+                                : 'text-[#92400E] font-medium'
+                            }`}
+                          >
+                            {isAssigning ? (
+                              <span className="inline-flex items-center gap-1">
+                                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                Attribution…
+                              </span>
+                            ) : (
+                              footerStatusLabel
+                            )}
+                          </span>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {canOpenCopilotQuick && (
+                              <button
+                                type="button"
+                                data-pulse-node-action="true"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectConversation(node.id);
+                                  onOpenConversationCopilot?.(node.id);
+                                }}
+                                title="Ouvrir directement le Copilote IA"
+                                aria-label="Ouvrir le Copilote IA pour cette conversation"
+                                className="opacity-0 group-hover/node:opacity-100 focus:opacity-100 h-5 px-1.5 rounded bg-[#EDF0F7] hover:bg-[#0D1B3D] text-[#0D1B3D] hover:text-white inline-flex items-center gap-1 text-[10px] font-medium transition-all cursor-pointer"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                                <span>IA</span>
+                              </button>
+                            )}
+                            {node.unreadCount > 0 && (
+                              <span className="min-w-[17px] h-[16px] px-1 rounded bg-[#0D1B3D] text-white text-[10px] font-semibold inline-flex items-center justify-center tabular-nums">
+                                {node.unreadCount > 99 ? '99+' : node.unreadCount}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      /* VUE RAPPROCHÉE */
+                      <div
+                        className={`w-[266px] px-3.5 py-3 rounded-xl border transition-colors ${surfaceClass}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div
+                              className={`w-7 h-7 rounded-md flex items-center justify-center text-[11px] font-semibold shrink-0 ${
+                                node.isPriority
+                                  ? 'bg-[#0D1B3D] text-white'
+                                  : 'bg-[#F3F3EF] text-[#0D1B3D]'
+                              }`}
+                            >
+                              {node.initials}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[13px] font-semibold text-[#0D1B3D] truncate leading-tight">
+                                {node.conversation.customerName}
+                              </p>
+                              <p className="text-[10.5px] text-[#6B7280] truncate mt-0.5">
+                                {node.ticketRef ||
+                                  node.conversation.category ||
+                                  node.conversation.externalChannel ||
+                                  'Portail client'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <span className="text-[10.5px] text-[#6B7280] tabular-nums shrink-0">
+                            {lastTs ? formatRelativeTimeFr(lastTs) : ''}
+                          </span>
+                        </div>
+
+                        <p
+                          className={`mt-2 text-[12px] line-clamp-2 leading-relaxed ${
+                            node.isTyping ? 'text-[#047857] font-medium' : 'text-[#374151]'
+                          }`}
+                        >
+                          {node.isTyping
+                            ? 'Le client est en train d’écrire…'
+                            : preview || 'Aucun message'}
+                        </p>
+
+                        <div className="mt-2.5 pt-2 border-t border-[#F0F0EE] flex items-center justify-between gap-2 text-[11px]">
+                          <span className="inline-flex items-center gap-1.5 text-[#4B5563] truncate">
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${stateDotClass}`} />
+                            <span className="truncate">{footerStatusLabel}</span>
+                          </span>
+
+                          <span className="inline-flex items-center gap-1.5 shrink-0">
+                            {canOpenCopilotQuick && (
+                              <button
+                                type="button"
+                                data-pulse-node-action="true"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectConversation(node.id);
+                                  onOpenConversationCopilot?.(node.id);
+                                }}
+                                title="Ouvrir le Copilote IA"
+                                className="h-6 px-2 rounded-md bg-[#EDF0F7] hover:bg-[#0D1B3D] text-[#0D1B3D] hover:text-white inline-flex items-center gap-1 text-[10.5px] font-medium transition-colors cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                <span>Copilote</span>
+                              </button>
+                            )}
+                            {node.unreadCount > 0 && (
+                              <span className="min-w-[18px] h-[17px] px-1 rounded bg-[#0D1B3D] text-white text-[10px] font-semibold inline-flex items-center justify-center tabular-nums">
+                                {node.unreadCount > 99 ? '99+' : node.unreadCount}
+                              </span>
+                            )}
+                            {node.myAccessLevel === 'READ_ONLY' && (
+                              <Lock className="w-3 h-3 text-[#6B7280]" />
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Couche Nœuds de Tickets (Dossiers opérationnels distincts, Zoom sémantique 3 niveaux) */}
+              {visibleTicketNodes.map((tNode) => {
+                const isSelected = tNode.id === activeTicketId;
+                const isHovered = tNode.id === hoveredTicketId;
+                const hasRipple = Boolean(rippleByTicketId[tNode.id]);
+                const prio = getTicketPriorityAccent(tNode.ticket.priority);
+                const statusLabel = getTicketStatusShortLabel(tNode.ticket.status);
+
+                const matchesAgentFocus =
+                  !focusedAgentId ||
+                  tNode.assignedAgentId === focusedAgentId ||
+                  tNode.sharedAgentIds.includes(focusedAgentId);
+                const matchesConvFocus =
+                  !focusedConvId || tNode.conversationId === focusedConvId;
+                const dimmed =
+                  ((Boolean(focusedAgentId) && !matchesAgentFocus) ||
+                    (Boolean(focusedConvId) && !matchesConvFocus)) &&
+                  !isHovered &&
+                  !isSelected;
+
+                const isLinkedToFocusedConv =
+                  Boolean(focusedConvId) && tNode.conversationId === focusedConvId;
+
+                const cardSurface = isSelected
+                  ? 'bg-white border-[#0D1B3D] ring-2 ring-[#0D1B3D]/20 shadow-[0_8px_24px_rgba(13,27,61,0.12)]'
+                  : isLinkedToFocusedConv
+                  ? 'bg-white border-[#0D1B3D] shadow-[0_4px_14px_rgba(13,27,61,0.10)]'
+                  : tNode.isResolved
+                  ? 'bg-[#FAFAF8]/90 border-[#E5E5E0] text-[#6B7280]'
+                  : tNode.isUnassigned || tNode.isUrgent || tNode.isOverdue
+                  ? 'bg-white border-[#0D1B3D]/35 shadow-[0_2px_10px_rgba(13,27,61,0.06)]'
+                  : 'bg-white border-[#E5E5E0] hover:border-[#0D1B3D]/35 shadow-[0_1px_4px_rgba(13,27,61,0.04)]';
+
+                const operationalNote = tNode.isOverdue
+                  ? 'Échéance dépassée'
+                  : tNode.hasClosedConversation
+                  ? 'Conv. clôturée'
+                  : tNode.isUnassigned && !tNode.isResolved
+                  ? tNode.waitMinutes >= 60
+                    ? `Sans resp. · ${Math.floor(tNode.waitMinutes / 60)}h`
+                    : `Sans resp. · ${tNode.waitMinutes}m`
+                  : null;
+
+                return (
+                  <div
+                    key={`ticket-${tNode.id}`}
+                    role="button"
+                    tabIndex={0}
+                    data-pulse-interactive="true"
+                    data-pulse-entity="ticket"
+                    aria-label={`Ticket ${tNode.ticket.reference} : ${tNode.ticket.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectTicket?.(tNode);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectTicket?.(tNode);
+                      }
+                    }}
+                    onMouseEnter={() => setHoveredTicketId(tNode.id)}
+                    onMouseLeave={() =>
+                      setHoveredTicketId((cur) => (cur === tNode.id ? null : cur))
+                    }
+                    style={{
+                      transform: `translate3d(${tNode.x}px, ${tNode.y}px, 0) translate(-50%, -50%)`,
+                      opacity: dimmed
+                        ? 0.34
+                        : tNode.isResolved && !isHovered && !isSelected
+                        ? 0.7
+                        : 1,
+                      transition: prefersReducedMotion
+                        ? 'opacity 140ms ease'
+                        : 'transform 320ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease, border-color 140ms ease',
+                    }}
+                    className={`group/ticket absolute top-0 left-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] ${
+                      isSelected || isHovered || isLinkedToFocusedConv
+                        ? 'z-20'
+                        : tNode.isPriority
+                        ? 'z-10'
+                        : 'z-[5]'
+                    }`}
+                  >
+                    {hasRipple && !prefersReducedMotion && (
+                      <span
+                        key={rippleByTicketId[tNode.id]}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -inset-2 rounded-xl border-2 border-[#0D1B3D] zalisk-pulse-once"
+                      />
+                    )}
+
+                    {/* VUE ÉLOIGNÉE : Dossier rectangulaire distinct des bulles rondes de conversation */}
+                    {zoomTier === 'far' ? (
+                      <div
+                        className={`relative flex items-center gap-1.5 px-2.5 h-9 rounded-md border ${prio.rail} transition-colors ${cardSurface}`}
+                      >
+                        <FolderKanban className="w-3 h-3 text-[#0D1B3D] shrink-0" />
+                        <span className="font-mono text-[11px] font-semibold text-[#0D1B3D] whitespace-nowrap">
+                          {tNode.ticket.reference}
+                        </span>
+                        {tNode.isUnassigned && !tNode.isResolved && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                        )}
+                      </div>
+                    ) : zoomTier === 'medium' ? (
+                      /* VUE INTERMÉDIAIRE : Fiche dossier structurée */
+                      <div
+                        className={`w-[222px] px-3 py-2.5 rounded-lg border ${prio.rail} transition-colors ${cardSurface}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#0D1B3D] truncate">
+                            <FolderKanban className="w-3 h-3 text-[#4B5563] shrink-0" />
+                            <span className="truncate">{tNode.ticket.reference}</span>
+                          </span>
+                          <span className="text-[10px] font-medium text-[#6B7280] shrink-0">
+                            {statusLabel}
+                          </span>
+                        </div>
+
+                        <p className="mt-1 text-[12.5px] font-semibold text-[#0D1B3D] truncate leading-snug">
+                          {tNode.ticket.title}
+                        </p>
+
+                        <p className="mt-0.5 text-[11px] text-[#4B5563] truncate">
+                          {tNode.ticket.customerName}
+                        </p>
+
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+                          <span
+                            className={`truncate ${
+                              operationalNote
+                                ? tNode.isOverdue || tNode.isUrgent
+                                  ? 'text-rose-700 font-medium'
+                                  : 'text-amber-700 font-medium'
+                                : 'text-[#6B7280]'
+                            }`}
+                          >
+                            {operationalNote ||
+                              (tNode.isSharedWithMe
+                                ? tNode.myAccessLevel === 'READ_ONLY'
+                                  ? 'Partagé · Lecture'
+                                  : 'Partagé · Contrib.'
+                                : tNode.assignedAgentName || 'Non attribué')}
+                          </span>
+
+                          <span className="inline-flex items-center gap-1 shrink-0 text-[#6B7280]">
+                            {tNode.conversationId && (
+                              <span title="Associé à une conversation">
+                                <Link2 className="w-3 h-3 text-[#0D1B3D]/70" />
+                              </span>
+                            )}
+                            {tNode.isUrgent && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-rose-600" title="Urgent" />
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      /* VUE RAPPROCHÉE : Dossier complet avec échéance et relation */
+                      <div
+                        className={`w-[270px] px-3.5 py-3 rounded-lg border ${prio.rail} transition-colors ${cardSurface}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#0D1B3D] truncate">
+                            <FolderKanban className="w-3.5 h-3.5 text-[#0D1B3D] shrink-0" />
+                            <span>{tNode.ticket.reference}</span>
+                          </span>
+                          <span className="text-[10.5px] font-medium text-[#4B5563] bg-[#F5F4F0] px-1.5 py-0.5 rounded shrink-0">
+                            {statusLabel}
+                          </span>
+                        </div>
+
+                        <p className="mt-1.5 text-[13px] font-semibold text-[#0D1B3D] leading-snug line-clamp-1">
+                          {tNode.ticket.title}
+                        </p>
+
+                        {tNode.ticket.description && (
+                          <p className="mt-1 text-[11.5px] text-[#4B5563] line-clamp-2 leading-relaxed">
+                            {tNode.ticket.description}
+                          </p>
+                        )}
+
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-[#6B7280]">
+                          <span className="truncate font-medium text-[#374151]">
+                            {tNode.ticket.customerName}
+                          </span>
+                          <span className={`inline-flex items-center gap-1 shrink-0 ${prio.text}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${prio.dot}`} />
+                            <span>{prio.label}</span>
+                          </span>
+                        </div>
+
+                        {tNode.ticket.slaDueAt && !tNode.isResolved && (
+                          <div
+                            className={`mt-1.5 inline-flex items-center gap-1 text-[10.5px] ${
+                              tNode.isOverdue ? 'text-rose-700 font-medium' : 'text-[#6B7280]'
+                            }`}
+                          >
+                            <Calendar className="w-3 h-3 shrink-0" />
+                            <span>
+                              Échéance :{' '}
+                              {new Date(tNode.ticket.slaDueAt).toLocaleDateString('fr-FR', {
+                                day: '2-digit',
+                                month: 'short',
+                              })}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="mt-2 pt-2 border-t border-[#F0F0EE] flex items-center justify-between gap-2 text-[11px]">
+                          <span
+                            className={`truncate ${
+                              operationalNote ? 'text-amber-700 font-medium' : 'text-[#4B5563]'
+                            }`}
+                          >
+                            {operationalNote || tNode.assignedAgentName || 'Non attribué'}
+                          </span>
+
+                          {tNode.conversationId && tNode.linkedConversationExistsInPulse && (
+                            <button
+                              type="button"
+                              data-pulse-node-action="true"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectConversation(tNode.conversationId!);
+                                onOpenConversation?.(tNode.conversationId!);
+                              }}
+                              className="h-5 px-1.5 rounded bg-[#F5F4F0] hover:bg-[#0D1B3D] text-[#0D1B3D] hover:text-white inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer shrink-0"
+                              title="Ouvrir la conversation liée"
+                            >
+                              <Link2 className="w-2.5 h-2.5" />
+                              <span>Conv.</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           )}
 
-          <div className="text-[10px] font-semibold mt-1.5 flex items-center justify-between gap-2">
-            <span className="text-slate-400 font-normal">
-              {hoveredSnapshot.lastMessageAt
-                ? `${formatRelativeTimeFr(hoveredSnapshot.lastMessageAt)} · Double-clic`
-                : 'Double-clic pour ouvrir'}
+          {/* Fantôme glisser-déposer 1:1 (Workspace supervision uniquement) */}
+          {!isAgentContext && dragState?.committed && (
+            <div
+              className="fixed z-50 pointer-events-none px-3 py-2 rounded-xl bg-[#0D1B3D] text-white text-[12px] font-medium shadow-xl flex items-center gap-2"
+              style={{
+                left: dragState.pointerX + 12,
+                top: dragState.pointerY + 12,
+              }}
+            >
+              <UserCheck className="w-3.5 h-3.5 text-white/90" />
+              <span className="truncate max-w-[180px]">{dragState.customerName}</span>
+            </div>
+          )}
+
+          {/* 4. Dock de caméra discret bas-gauche */}
+          <div
+            data-pulse-chrome="true"
+            className="absolute bottom-4 left-4 z-20 flex items-center gap-1 bg-white/92 backdrop-blur-md border border-[#E5E4DF] rounded-xl p-1 shadow-[0_4px_18px_rgba(13,27,61,0.06)]"
+          >
+            <button
+              type="button"
+              onClick={() => zoomAroundPoint(zoom - 0.14)}
+              title="Zoom arrière (−)"
+              aria-label="Zoom arrière"
+              className="w-7 h-7 rounded-lg text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F5F4F0] flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1.5 text-[11px] font-mono text-[#4B5563] tabular-nums min-w-[42px] text-center">
+              {Math.round(zoom * 100)}%
             </span>
-            <span className="text-[#0D1B3D] flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => zoomAroundPoint(zoom + 0.14)}
+              title="Zoom avant (+)"
+              aria-label="Zoom avant"
+              className="w-7 h-7 rounded-lg text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F5F4F0] flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <div className="w-px h-4 bg-[#E5E4DF] mx-0.5" />
+            <button
+              type="button"
+              onClick={() =>
+                fitAllContent(visibleNodes, fullLayout.agents, fullLayout.selfAgent, visibleTicketNodes)
+              }
+              title="Vue globale (0)"
+              aria-label="Vue globale"
+              className="h-7 px-2 rounded-lg text-[11.5px] font-medium text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F5F4F0] inline-flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Recentrer</span>
+            </button>
+            {zoneCounts.priority > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const prioConvs = visibleNodes.filter((n) => n.zone === 'priority');
+                  const prioTkts = visibleTicketNodes.filter((t) => t.zone === 'priority');
+                  fitAllContent(prioConvs, [], null, prioTkts);
+                }}
+                title="Aller directement aux demandes prioritaires"
+                aria-label="Aller aux urgences"
+                className="h-7 px-2 rounded-lg text-[11.5px] font-semibold text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Urgences</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                fitAllContent(
+                  fullLayout.nodes,
+                  fullLayout.agents,
+                  fullLayout.selfAgent,
+                  fullLayout.ticketNodes
+                )
+              }
+              title="Recentrer l'espace"
+              aria-label="Recentrer"
+              className="w-7 h-7 rounded-lg text-[#4B5563] hover:text-[#0D1B3D] hover:bg-[#F3F3EF] flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <LocateFixed className="w-3.5 h-3.5" />
+            </button>
+            <div className="w-px h-4 bg-[#E5E5E0] mx-0.5" />
+            <button
+              type="button"
+              onClick={handleToggleAudio}
+              title={audioMuted ? 'Activer le signal sonore discret' : 'Couper le signal sonore'}
+              aria-label={audioMuted ? 'Activer le son' : 'Couper le son'}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                audioMuted
+                  ? 'text-[#9CA3AF] hover:text-[#0D1B3D] hover:bg-[#F3F3EF]'
+                  : 'text-[#0D1B3D] bg-[#EDF0F7]'
+              }`}
+            >
+              {audioMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+
+          {/* 5. Repère opérationnel silencieux bas-droite unifié (Conversations + Tickets) */}
+          <div
+            data-pulse-chrome="true"
+            className="hidden sm:flex absolute bottom-4 right-4 z-20 items-center gap-3 bg-white/88 backdrop-blur-md border border-[#E5E5E0] rounded-xl px-3 py-1.5 text-[11.5px] text-[#4B5563] shadow-[0_2px_10px_rgba(13,27,61,0.04)] tabular-nums"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#0D1B3D]" />
               <span>
-                {hoveredSnapshot.unreadCount > 0
-                  ? `${hoveredSnapshot.unreadCount} non lu${hoveredSnapshot.unreadCount > 1 ? 's' : ''} · Sélectionner`
-                  : 'Sélectionner'}
+                {zoneCounts.conversations} conv.
               </span>
-              <ArrowUpRight className="w-3 h-3" />
+            </span>
+            <span className="text-[#D1D1CA]">·</span>
+            <span className="inline-flex items-center gap-1.5">
+              <FolderKanban className="w-3 h-3 text-[#0D1B3D]" />
+              <span>
+                {zoneCounts.tickets} ticket{zoneCounts.tickets > 1 ? 's' : ''}
+              </span>
+            </span>
+            {!isAgentContext && zoneCounts.unassignedTickets > 0 && (
+              <>
+                <span className="text-[#D1D1CA]">·</span>
+                <span className="text-amber-700 font-medium">
+                  {zoneCounts.unassignedTickets} ticket{zoneCounts.unassignedTickets > 1 ? 's' : ''} sans resp.
+                </span>
+              </>
+            )}
+            <span className="text-[#D1D1CA]">·</span>
+            <span>
+              {zoneCounts.priority} prioritaire{zoneCounts.priority > 1 ? 's' : ''}
             </span>
           </div>
         </div>

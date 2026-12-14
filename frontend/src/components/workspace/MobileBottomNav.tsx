@@ -3,7 +3,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, MessageSquare, FolderKanban, Menu } from 'lucide-react';
+import { MessageSquare, FolderKanban, Users, Menu } from 'lucide-react';
 import { useWorkspace } from './WorkspaceContext';
 
 export const MobileBottomNav: React.FC = () => {
@@ -15,13 +15,12 @@ export const MobileBottomNav: React.FC = () => {
   }
 
   const items = [
-    { name: 'Accueil', href: '/app', icon: LayoutDashboard, exact: true },
     { name: 'Messages', href: '/app/conversations', icon: MessageSquare },
-    { name: 'Dossiers', href: '/app/tickets', icon: FolderKanban },
+    { name: 'Demandes', href: '/app/tickets', icon: FolderKanban },
+    { name: 'Clients', href: '/app/customers', icon: Users },
   ];
 
   const isActive = (item: (typeof items)[number]) => {
-    if (item.exact) return pathname === item.href;
     return pathname === item.href || pathname?.startsWith(item.href + '/');
   };
 

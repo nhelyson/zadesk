@@ -1,5 +1,7 @@
 import { prisma } from "../lib/prisma.js";
 import { cacheService } from "../cache/cacheService.js";
+import { invalidateCompanyBusinessContext } from "./companyContextService.js";
+import { invalidateWorkspaceAiCache } from "../rag/copilot/copilotResponseCache.js";
 import { getWorkspaceActivePlan } from "./commercialService.js";
 import {
   recordWorkspaceActivitySafe,
@@ -83,6 +85,8 @@ export async function invalidateEstablishmentCaches(workspaceId) {
   try {
     await cacheService.del(`workspace:${workspaceId}:establishments`);
     await cacheService.del(`workspace:${workspaceId}:agencies`);
+    await invalidateCompanyBusinessContext(workspaceId);
+    await invalidateWorkspaceAiCache(workspaceId).catch(() => {});
 
     const ws = await prisma.workspace.findUnique({
       where: { id: workspaceId },

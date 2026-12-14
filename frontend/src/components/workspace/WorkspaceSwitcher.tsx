@@ -16,7 +16,7 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
   collapsed = false,
   darkSurface = false,
 }) => {
-  const { workspaces, currentWorkspace, setCurrentWorkspace } = useWorkspace();
+  const { workspaces, currentWorkspace, setCurrentWorkspace, userRole } = useWorkspace();
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const prefersReducedMotion = useReducedMotion();
@@ -45,36 +45,48 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
       case 'ADMIN':
         return 'Admin';
       case 'MANAGER':
-        return 'Manager';
+        return 'Superviseur';
       default:
-        return 'Agent';
+        return 'Conseiller';
     }
   };
 
   return (
-    <div className={`relative ${collapsed ? 'flex justify-center' : 'flex-1 min-w-0'}`} ref={dropdownRef}>
+    <div
+      className={`relative ${collapsed ? 'flex justify-center' : 'flex-1 min-w-0'}`}
+      ref={dropdownRef}
+    >
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
         title={collapsed ? currentWorkspace?.name || 'Changer d’espace' : undefined}
         aria-expanded={isOpen}
         aria-haspopup="true"
-        className={`group flex items-center transition-colors cursor-pointer active:scale-[0.98] touch-manipulation focus-visible:outline-none focus-visible:ring-2 ${
+        className={`group flex items-center transition-colors cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 ${
           collapsed
-            ? 'w-9 h-9 justify-center rounded-xl'
-            : 'w-full justify-between gap-2 px-2 h-9 rounded-xl text-left'
+            ? 'w-8 h-8 justify-center rounded-lg'
+            : 'w-full justify-between gap-2 px-1 py-1 rounded-lg text-left'
         } ${
           darkSurface
-            ? 'hover:bg-white/[0.08] text-white focus-visible:ring-white/30'
-            : 'hover:bg-[#0D1B3D]/[0.055] text-[#0D1B3D] focus-visible:ring-[#0D1B3D]/25'
+            ? 'hover:bg-[#162A5C] text-[#FAFAF8] focus-visible:ring-[#FAFAF8]/25'
+            : 'hover:bg-[#F4F4F5] text-[#111827] focus-visible:ring-[#0D1B3D]/15'
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <Logo isDark={darkSurface} size="sm" showText={false} className="shrink-0" />
+          {/* Marque Zalisk dans un badge carré net façon Untitled UI / Alenn.design */}
+          <div className="w-7 h-7 rounded-lg bg-[#0D1B3D] flex items-center justify-center shrink-0 shadow-[0_1px_2px_rgba(13,27,61,0.16)]">
+            <Logo isDark={true} size="sm" showText={false} className="scale-[0.72]" />
+          </div>
+
           {!collapsed && (
-            <span className="text-[13.5px] font-semibold tracking-[-0.015em] truncate">
-              {currentWorkspace?.name || 'Zalisk'}
-            </span>
+            <div className="min-w-0">
+              <p className="text-[13.5px] font-semibold tracking-[-0.015em] text-[#111827] truncate leading-tight">
+                {currentWorkspace?.name || 'Zalisk'}
+              </p>
+              <p className="text-[11px] text-[#6B7280] truncate leading-tight mt-0.5">
+                {getRoleLabel(userRole)}
+              </p>
+            </div>
           )}
         </div>
 
@@ -82,8 +94,8 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
           <ChevronDown
             className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
               darkSurface
-                ? 'text-white/45 group-hover:text-white/80'
-                : 'text-[#0D1B3D]/42 group-hover:text-[#0D1B3D]'
+                ? 'text-[#FAFAF8]/55 group-hover:text-white'
+                : 'text-[#9CA3AF] group-hover:text-[#111827]'
             } ${isOpen ? 'rotate-180' : ''}`}
           />
         )}
@@ -97,31 +109,29 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
               prefersReducedMotion
                 ? { opacity: 0 }
                 : collapsed
-                ? { opacity: 0, x: -4, scale: 0.97 }
-                : { opacity: 0, y: -4, scale: 0.97 }
+                ? { opacity: 0, x: -4, scale: 0.98 }
+                : { opacity: 0, y: -4, scale: 0.98 }
             }
             animate={prefersReducedMotion ? { opacity: 1 } : { opacity: 1, x: 0, y: 0, scale: 1 }}
             exit={
               prefersReducedMotion
                 ? { opacity: 0 }
                 : collapsed
-                ? { opacity: 0, x: -4, scale: 0.97 }
-                : { opacity: 0, y: -4, scale: 0.97 }
+                ? { opacity: 0, x: -4, scale: 0.98 }
+                : { opacity: 0, y: -4, scale: 0.98 }
             }
-            transition={
-              prefersReducedMotion
-                ? { duration: 0.01 }
-                : { type: 'spring', bounce: 0, duration: 0.22 }
-            }
-            className={`absolute z-50 w-60 rounded-2xl zalisk-popover-glass p-1.5 space-y-1 text-[#0D1B3D] ${
-              collapsed ? 'left-full top-0 ml-3 origin-top-left' : 'top-full left-0 mt-1.5 origin-top-left'
+            transition={{ duration: prefersReducedMotion ? 0.01 : 0.14 }}
+            className={`absolute z-50 w-64 rounded-xl bg-white border border-[#E5E7EB] shadow-[0_12px_32px_-8px_rgba(13,27,61,0.14),0_2px_6px_rgba(13,27,61,0.04)] p-1.5 text-[#111827] ${
+              collapsed
+                ? 'left-full top-0 ml-2.5 origin-top-left'
+                : 'top-full left-0 mt-1.5 origin-top-left'
             }`}
           >
-            <div className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.05em] text-slate-400">
+            <div className="px-2.5 py-1.5 text-[11px] font-medium text-[#9CA3AF]">
               Espaces de travail
             </div>
 
-            <div className="max-h-56 overflow-y-auto overscroll-contain space-y-0.5">
+            <div className="max-h-56 overflow-y-auto no-scrollbar space-y-0.5">
               {workspaces.map((ws) => {
                 const isSelected = currentWorkspace?.id === ws.id;
                 return (
@@ -132,34 +142,47 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
                       setCurrentWorkspace(ws);
                       setIsOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between px-2.5 py-2 min-h-[36px] rounded-xl text-left transition-colors cursor-pointer ${
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-[#0D1B3D]/[0.06] text-[#0D1B3D] font-semibold'
-                        : 'hover:bg-[#F4F3EE] text-slate-700 font-medium'
+                        ? 'bg-[#F4F4F5] text-[#0D1B3D] font-semibold'
+                        : 'hover:bg-[#F9FAFB] text-[#374151] font-medium'
                     }`}
                   >
-                    <span className="text-xs truncate pr-2">{ws.name}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="text-[10px] text-slate-400 font-medium">
-                        {getRoleLabel(ws.role)}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'border-[#0D1B3D] bg-[#0D1B3D]'
+                            : 'border-[#D1D5DB] bg-white'
+                        }`}
+                      >
+                        {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
                       </span>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-[#0D1B3D]" />}
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] truncate leading-tight">{ws.name}</p>
+                        <p className="text-[10.5px] text-[#6B7280] font-normal leading-tight mt-0.5">
+                          {getRoleLabel(ws.role)}
+                        </p>
+                      </div>
                     </div>
+                    {isSelected && <Check className="w-3.5 h-3.5 text-[#0D1B3D] shrink-0" />}
                   </button>
                 );
               })}
             </div>
 
-            <div className="pt-1 border-t border-[#0D1B3D]/8">
+            <div className="mt-1 pt-1 border-t border-[#F0F0EE]">
               <button
                 type="button"
                 onClick={() => {
                   setIsOpen(false);
                   window.location.href = '/app/onboarding';
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-2 min-h-[36px] rounded-xl text-xs font-medium text-[#0D1B3D] hover:bg-[#F4F3EE] transition-colors cursor-pointer"
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-[12.5px] font-medium text-[#374151] hover:text-[#0D1B3D] hover:bg-[#F4F4F5] transition-colors cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <span className="w-4 h-4 rounded-full border border-dashed border-[#9CA3AF] flex items-center justify-center shrink-0">
+                  <Plus className="w-2.5 h-2.5" />
+                </span>
                 <span>Nouvel espace</span>
               </button>
             </div>
@@ -169,5 +192,3 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({
     </div>
   );
 };
-
-export default WorkspaceSwitcher;

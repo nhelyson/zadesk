@@ -5,20 +5,30 @@ import {
   rebalanceUnassignedConversations,
   runWithWorkspaceAssignmentLock,
 } from "./assignmentEngine.js";
-import { ROLES, PERMISSIONS, hasPermission, getDefaultAutoAssignmentForRole } from "../security/permissions.js";
+import { ROLES, PERMISSIONS, hasPermission, hasWorkspacePermission, getDefaultAutoAssignmentForRole } from "../security/permissions.js";
+import { getWorkspaceAiAutomationConfig } from "./aiAutomationConfigService.js";
+import {
+  AI_SUPERVISION_STATES,
+  computeConversationSupervisionSnapshot,
+  isConversationAiManaged,
+  isUserProposedForConversation,
+} from "./aiSupervisionService.js";
 import { dispatchTicketNotificationJob, TICKET_JOB_TYPES } from "../jobs/ticketJobs.js";
 import {
   dispatchCustomerReplyAlertJob,
   dispatchAgentMessageAlertJob,
   dispatchConversationCollaborationAlertJob,
+  dispatchTicketCustomerEmailJob,
 } from "../jobs/notificationJobs.js";
 import { dispatchMetricsRefreshJob } from "../jobs/metricsJobs.js";
 import { createOutboxEvent, dispatchOutboxEvents } from "../outbox/outboxDispatcher.js";
 import { QUEUE_NAMES } from "../queues/queueManager.js";
 import { logger } from "../utils/logger.js";
 import {
+  publishPulseEvent,
   publishPulseMessageEvent,
   publishPulseConversationEvent,
+  publishPulseTicketEvent,
   publishPulseTypingEvent,
   publishPublicChatEvent,
   PULSE_EVENT_TYPES,
@@ -35,10 +45,18 @@ import { getUserPresence, normalizeAvailability } from "./presenceService.js";
 import {
   notifyConversationEvent,
   notifyTicketEvent,
+  notifyTicketStakeholders,
   NOTIFICATION_TYPES,
   computeConversationUnreadMapForUser,
   markConversationReadForUser,
 } from "./notificationService.js";
+import {
+  HANDLING_MODES,
+  CLIENT_STATUS_LABELS,
+  generateTicketTrackingCredentials,
+  ensureTicketTrackingToken,
+  getWorkspaceTicketConfig,
+} from "./ticketLifecycleService.js";
 import {
   recordWorkspaceActivitySafe,
   triggerAuditRelayAsync,
@@ -293,6 +311,9 @@ export async function getMyAssignedTickets(workspaceId, userId, options = {}) {
         assignedAgent: {
           select: { id: true, firstName: true, lastName: true, avatarUrl: true },
         },
+        conversation: {
+          select: { id: true, status: true, customerName: true },
+        },
         shares: {
           select: { id: true, agentId: true, accessLevel: true },
         },
@@ -337,6 +358,9 @@ export async function getMySharedTickets(workspaceId, userId, options = {}) {
           include: {
             assignedAgent: {
               select: { id: true, firstName: true, lastName: true },
+            },
+            conversation: {
+              select: { id: true, status: true, customerName: true },
             },
           },
         },
@@ -392,6 +416,9 @@ export async function getAgentTicketHistory(workspaceId, userId, options = {}) {
         assignedAgent: {
           select: { id: true, firstName: true, lastName: true },
         },
+        conversation: {
+          select: { id: true, status: true, customerName: true },
+        },
       },
       orderBy: { resolvedAt: "desc" },
       skip: parseInt(offset, 10),
@@ -420,6 +447,18 @@ export async function getTicketDetails(workspaceId, ticketId, userId, userRole) 
       },
       conversation: {
         select: { id: true, status: true, channel: true },
+      },
+      recommendedEstablishment: {
+        select: { id: true, name: true, city: true, address: true, phone: true, openingHours: true },
+      },
+      selectedEstablishment: {
+        select: { id: true, name: true, city: true, address: true, phone: true, openingHours: true },
+      },
+      agencyEstablishment: {
+        select: { id: true, name: true, city: true, address: true },
+      },
+      agencyArrivedBy: {
+        select: { id: true, firstName: true, lastName: true },
       },
       assignments: {
         include: {
@@ -467,8 +506,29 @@ export async function getTicketDetails(workspaceId, ticketId, userId, userRole) 
     ? "FULL"
     : userShare.accessLevel; // 'READ_ONLY' or 'CONTRIBUTE'
 
+  const tracking = await ensureTicketTrackingToken(ticket).catch(() => null);
+  const ticketMeta =
+    ticket.metadata && typeof ticket.metadata === "object" && !Array.isArray(ticket.metadata)
+      ? ticket.metadata
+      : {};
+  const satisfaction =
+    ticketMeta.satisfaction && Number(ticketMeta.satisfaction.score) >= 1
+      ? {
+          score: Number(ticketMeta.satisfaction.score),
+          tags: Array.isArray(ticketMeta.satisfaction.tags) ? ticketMeta.satisfaction.tags : [],
+          comment: ticketMeta.satisfaction.comment || null,
+          submittedAt: ticketMeta.satisfaction.submittedAt || null,
+        }
+      : null;
+
   return {
-    ticket,
+    ticket: {
+      ...ticket,
+      clientStatusLabel: CLIENT_STATUS_LABELS[ticket.status] || ticket.status,
+      trackingPath: tracking?.trackingPath || null,
+      qrPayload: tracking?.qrPayload || `zalisk:ticket:${ticket.reference}`,
+      satisfaction,
+    },
     permissions: {
       canUpdate: accessLevel !== "READ_ONLY",
       canResolve: isSupervisorOrAbove || isAssignedAgent || accessLevel === "CONTRIBUTE",
@@ -494,7 +554,34 @@ export async function createTicket(workspaceId, createdById, ticketData, userRol
     conversationId,
     assignedAgentId,
     autoAssign,
+    handlingMode = HANDLING_MODES.REMOTE,
+    sourceOrigin,
+    recommendedEstablishmentId = null,
+    selectedEstablishmentId = null,
+    slaDueAt = null,
   } = ticketData;
+
+  const normalizedHandlingMode = Object.values(HANDLING_MODES).includes(handlingMode)
+    ? handlingMode
+    : HANDLING_MODES.REMOTE;
+  const normalizedSourceOrigin = ["MANUAL", "AI_PROPOSED", "CONVERSATION"].includes(sourceOrigin)
+    ? sourceOrigin
+    : conversationId
+    ? "CONVERSATION"
+    : "MANUAL";
+
+  // Validate establishment IDs belong strictly to the same workspace
+  for (const estId of [recommendedEstablishmentId, selectedEstablishmentId].filter(Boolean)) {
+    const est = await prisma.establishment.findFirst({
+      where: { id: estId, workspaceId },
+      select: { id: true },
+    });
+    if (!est) {
+      const err = new Error("L'agence sélectionnée n'appartient pas à cet espace de travail.");
+      err.status = 400;
+      throw err;
+    }
+  }
 
   let linkedConversation = null;
   if (conversationId) {
@@ -541,6 +628,8 @@ export async function createTicket(workspaceId, createdById, ticketData, userRol
       `Dossier SAV ouvert depuis la conversation avec ${resolvedCustomerName}.`
     ).trim();
 
+    const trackingCreds = generateTicketTrackingCredentials();
+
     const created = await tx.ticket.create({
       data: {
         workspaceId,
@@ -551,11 +640,30 @@ export async function createTicket(workspaceId, createdById, ticketData, userRol
         category: category ? category.trim() : linkedConversation?.category || null,
         priority,
         status: "PENDING_ASSIGNMENT",
+        handlingMode: normalizedHandlingMode,
+        sourceOrigin: normalizedSourceOrigin,
+        publicTokenHash: trackingCreds.publicTokenHash,
+        recommendedEstablishmentId: recommendedEstablishmentId || null,
+        selectedEstablishmentId: selectedEstablishmentId || null,
         customerName: resolvedCustomerName,
         customerPhone: customerPhone ? customerPhone.trim() : linkedConversation?.customerPhone || null,
         customerEmail: customerEmail ? customerEmail.trim() : linkedConversation?.customerEmail || null,
         conversationId: linkedConversation ? linkedConversation.id : null,
-        slaDueAt: new Date(Date.now() + 48 * 60 * 60 * 1000), // Default 48h SLA
+        slaDueAt: slaDueAt ? new Date(slaDueAt) : new Date(Date.now() + 48 * 60 * 60 * 1000),
+        metadata: {
+          encryptedTrackingToken: trackingCreds.encryptedTrackingToken,
+          sourceOrigin: normalizedSourceOrigin,
+        },
+      },
+    });
+
+    await tx.ticketActivity.create({
+      data: {
+        ticketId: created.id,
+        authorId: createdById,
+        type: "TICKET_CREATED",
+        content: `Dossier ${created.reference} créé (${normalizedHandlingMode === "IN_AGENCY" ? "prise en charge en agence" : normalizedHandlingMode === "HYBRID" ? "parcours hybride" : "traitement à distance"}).`,
+        isPublic: true,
       },
     });
 
@@ -686,7 +794,7 @@ export async function createTicket(workspaceId, createdById, ticketData, userRol
           },
         });
       }
-    } else {
+    } else if (autoAssign !== false) {
       const assignmentResult = await autoAssignTicket({
         ticketId: created.id,
         workspaceId,
@@ -751,7 +859,7 @@ export async function createTicket(workspaceId, createdById, ticketData, userRol
 
   invalidateWorkspaceDataCache(workspaceId).catch(() => {});
 
-  return prisma.ticket.findUnique({
+  const fullCreatedTicket = await prisma.ticket.findUnique({
     where: { id: ticket.id },
     include: {
       assignedAgent: {
@@ -760,8 +868,131 @@ export async function createTicket(workspaceId, createdById, ticketData, userRol
       conversation: {
         select: { id: true, assignedAgentId: true, status: true },
       },
+      recommendedEstablishment: {
+        select: { id: true, name: true, city: true, address: true },
+      },
+      selectedEstablishment: {
+        select: { id: true, name: true, city: true, address: true },
+      },
     },
   });
+
+  if (fullCreatedTicket) {
+    // Supervisor operational alerts for unassigned queue, urgent priority, or agency visit
+    if (fullCreatedTicket.status === "PENDING_ASSIGNMENT") {
+      notifyTicketStakeholders(workspaceId, {
+        eventType: NOTIFICATION_TYPES.TICKET_PENDING_ALERT,
+        ticket: fullCreatedTicket,
+        actorUserId: createdById,
+        includeAssignedAgent: false,
+        includeSupervisors: true,
+      }).catch(() => {});
+    }
+    if (fullCreatedTicket.priority === "URGENT") {
+      notifyTicketStakeholders(workspaceId, {
+        eventType: NOTIFICATION_TYPES.TICKET_URGENT_ALERT,
+        ticket: fullCreatedTicket,
+        actorUserId: createdById,
+        includeAssignedAgent: true,
+        includeSupervisors: true,
+      }).catch(() => {});
+    }
+    if (
+      fullCreatedTicket.handlingMode === HANDLING_MODES.IN_AGENCY ||
+      fullCreatedTicket.handlingMode === HANDLING_MODES.HYBRID
+    ) {
+      notifyTicketStakeholders(workspaceId, {
+        eventType: NOTIFICATION_TYPES.TICKET_AGENCY_VISIT_SCHEDULED,
+        ticket: fullCreatedTicket,
+        actorUserId: createdById,
+        includeAssignedAgent: true,
+        includeSupervisors: true,
+      }).catch(() => {});
+    }
+
+    const assignedAgentName = fullCreatedTicket.assignedAgent
+      ? [fullCreatedTicket.assignedAgent.firstName, fullCreatedTicket.assignedAgent.lastName]
+          .filter(Boolean)
+          .join(" ")
+          .trim()
+      : null;
+
+    publishPulseTicketEvent(workspaceId, {
+      type: PULSE_EVENT_TYPES.TICKET_CREATED,
+      ticketId: fullCreatedTicket.id,
+      reference: fullCreatedTicket.reference,
+      title: fullCreatedTicket.title,
+      description: fullCreatedTicket.description,
+      category: fullCreatedTicket.category,
+      status: fullCreatedTicket.status,
+      priority: fullCreatedTicket.priority,
+      customerName: fullCreatedTicket.customerName,
+      customerPhone: fullCreatedTicket.customerPhone,
+      customerEmail: fullCreatedTicket.customerEmail,
+      assignedAgentId: fullCreatedTicket.assignedAgentId,
+      assignedAgentName,
+      conversationId: fullCreatedTicket.conversationId,
+      slaDueAt: fullCreatedTicket.slaDueAt ? fullCreatedTicket.slaDueAt.toISOString() : null,
+      createdAt: fullCreatedTicket.createdAt?.toISOString() || null,
+      updatedAt: fullCreatedTicket.updatedAt?.toISOString() || null,
+    }).catch(() => {});
+
+    const tracking = await ensureTicketTrackingToken(fullCreatedTicket).catch(() => null);
+
+    // Notify open customer chat persistently AND via SSE (never sends secret token over SSE)
+    if (fullCreatedTicket.conversationId) {
+      try {
+        const systemNoticeText = `Dossier de suivi ${fullCreatedTicket.reference} enregistré : ${fullCreatedTicket.title}. Vous pouvez consulter son avancement depuis le bouton « Suivre mon dossier » ci-dessous.`;
+        const sysMsg = await prisma.conversationMessage.create({
+          data: {
+            conversationId: fullCreatedTicket.conversationId,
+            senderType: "SYSTEM",
+            senderName: "Système",
+            content: systemNoticeText,
+            isInternalNote: false,
+          },
+        });
+        publishPublicChatEvent(fullCreatedTicket.conversationId, {
+          type: "MESSAGE_CREATED",
+          conversationId: fullCreatedTicket.conversationId,
+          messageId: sysMsg.id,
+          senderType: "SYSTEM",
+          senderName: "Système",
+          content: systemNoticeText,
+          createdAt: sysMsg.createdAt.toISOString(),
+        }).catch(() => {});
+      } catch (sysErr) {
+        logger.warn(`[Ticket] Failed to persist public system notice for ${fullCreatedTicket.reference}: ${sysErr.message}`);
+      }
+
+      publishPublicChatEvent(fullCreatedTicket.conversationId, {
+        type: "TICKET_LINKED",
+        conversationId: fullCreatedTicket.conversationId,
+        reference: fullCreatedTicket.reference,
+        title: fullCreatedTicket.title,
+        status: fullCreatedTicket.status,
+      }).catch(() => {});
+    }
+
+    // Non-blocking customer transactional email via Resend when customerEmail is available
+    if (fullCreatedTicket.customerEmail) {
+      dispatchTicketCustomerEmailJob({
+        workspaceId,
+        ticketId: fullCreatedTicket.id,
+        eventType: "TICKET_CREATED",
+        dedupeSuffix: "created",
+      }).catch(() => {});
+    }
+
+    return {
+      ...fullCreatedTicket,
+      clientStatusLabel: CLIENT_STATUS_LABELS[fullCreatedTicket.status] || fullCreatedTicket.status,
+      trackingPath: tracking?.trackingPath || null,
+      qrPayload: tracking?.qrPayload || `zalisk:ticket:${fullCreatedTicket.reference}`,
+    };
+  }
+
+  return fullCreatedTicket;
 }
 
 /**
@@ -776,20 +1007,94 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
     throw error;
   }
 
-  const { status, priority, note } = updateData;
+  const {
+    status,
+    priority,
+    note,
+    isPublic = false,
+    resolutionSummary,
+    handlingMode,
+    recommendedEstablishmentId,
+    selectedEstablishmentId,
+    customerEmail,
+  } = updateData;
   const updates = {};
+  const ticketCfg = status === "RESOLVED" ? await getWorkspaceTicketConfig(workspaceId) : null;
 
   if (status && status !== ticket.status) {
     updates.status = status;
     if (status === "RESOLVED") {
-      updates.resolvedAt = new Date();
+      const now = new Date();
+      updates.resolvedAt = now;
+      updates.autoCloseAt = new Date(
+        now.getTime() + (ticketCfg?.autoCloseDelayHours || 72) * 3600 * 1000
+      );
+      updates.autoCloseNotifiedAt = null;
+      if (resolutionSummary !== undefined) {
+        updates.resolutionSummary = String(resolutionSummary || "").trim() || null;
+      }
     } else if (status === "CLOSED") {
       updates.closedAt = new Date();
+      updates.autoCloseAt = null;
+    } else if (ticket.status === "RESOLVED" || ticket.status === "CLOSED") {
+      // Reopening clears scheduled auto-close
+      updates.resolvedAt = null;
+      updates.closedAt = null;
+      updates.autoCloseAt = null;
+      updates.autoCloseNotifiedAt = null;
     }
+  } else if (resolutionSummary !== undefined) {
+    updates.resolutionSummary = String(resolutionSummary || "").trim() || null;
   }
 
   if (priority && priority !== ticket.priority) {
     updates.priority = priority;
+  }
+
+  if (handlingMode && Object.values(HANDLING_MODES).includes(handlingMode) && handlingMode !== ticket.handlingMode) {
+    updates.handlingMode = handlingMode;
+  }
+
+  if (recommendedEstablishmentId !== undefined) {
+    if (recommendedEstablishmentId) {
+      const est = await prisma.establishment.findFirst({
+        where: { id: recommendedEstablishmentId, workspaceId },
+        select: { id: true },
+      });
+      if (!est) {
+        const err = new Error("L'agence recommandée n'appartient pas à cet espace de travail.");
+        err.status = 400;
+        throw err;
+      }
+    }
+    updates.recommendedEstablishmentId = recommendedEstablishmentId || null;
+  }
+
+  if (selectedEstablishmentId !== undefined) {
+    if (selectedEstablishmentId) {
+      const est = await prisma.establishment.findFirst({
+        where: { id: selectedEstablishmentId, workspaceId },
+        select: { id: true },
+      });
+      if (!est) {
+        const err = new Error("L'agence choisie n'appartient pas à cet espace de travail.");
+        err.status = 400;
+        throw err;
+      }
+    }
+    updates.selectedEstablishmentId = selectedEstablishmentId || null;
+  }
+
+  if (customerEmail !== undefined) {
+    const cleanEmail = typeof customerEmail === "string" ? customerEmail.trim().toLowerCase() : "";
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      const err = new Error("Veuillez saisir une adresse e-mail client valide.");
+      err.status = 400;
+      throw err;
+    }
+    if ((cleanEmail || null) !== (ticket.customerEmail || null)) {
+      updates.customerEmail = cleanEmail || null;
+    }
   }
 
   const hasNote = Boolean(note && note.trim());
@@ -803,12 +1108,19 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
     let savedTicket = ticket;
 
     if (updates.status) {
+      const isPublicStatusChange = ["IN_PROGRESS", "WAITING_CUSTOMER", "RESOLVED", "CLOSED"].includes(status);
+      const publicStatusText =
+        status === "RESOLVED" && (updates.resolutionSummary || ticket.resolutionSummary)
+          ? `Problème déclaré résolu : ${updates.resolutionSummary || ticket.resolutionSummary}`
+          : `Statut du dossier : ${CLIENT_STATUS_LABELS[status] || status}`;
+
       await tx.ticketActivity.create({
         data: {
           ticketId,
           authorId: userId,
-          type: "STATUS_CHANGE",
-          content: `Statut modifié de ${ticket.status} à ${status}`,
+          type: status === "RESOLVED" ? "RESOLUTION" : "STATUS_CHANGE",
+          content: isPublicStatusChange ? publicStatusText : `Statut modifié de ${ticket.status} à ${status}`,
+          isPublic: isPublicStatusChange,
         },
       });
       await recordWorkspaceActivitySafe(tx, {
@@ -823,7 +1135,43 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
         retentionClass: "OPERATIONAL",
         source: "WEB_APP",
         previousValue: { status: ticket.status },
-        newValue: { status },
+        newValue: { status, autoCloseAt: updates.autoCloseAt ? updates.autoCloseAt.toISOString() : null },
+        details: { reference: ticket.reference, resolutionSummary: updates.resolutionSummary || null },
+        triggerRelay: false,
+      });
+    }
+
+    if (updates.handlingMode) {
+      await tx.ticketActivity.create({
+        data: {
+          ticketId,
+          authorId: userId,
+          type: "HANDLING_MODE_CHANGE",
+          content:
+            updates.handlingMode === HANDLING_MODES.IN_AGENCY
+              ? "Traitement orienté en agence physique."
+              : updates.handlingMode === HANDLING_MODES.HYBRID
+              ? "Traitement passé en parcours hybride (distance et agence)."
+              : "Traitement poursuivi à distance.",
+          isPublic: true,
+        },
+      });
+      await recordWorkspaceActivitySafe(tx, {
+        workspaceId,
+        userId,
+        actorType: "HUMAN",
+        category: "TICKET",
+        action: AUDIT_ACTIONS.TICKET_HANDLING_MODE_CHANGED,
+        entityType: "TICKET",
+        entityId: ticketId,
+        severity: "INFO",
+        retentionClass: "OPERATIONAL",
+        source: "WEB_APP",
+        previousValue: { handlingMode: ticket.handlingMode },
+        newValue: {
+          handlingMode: updates.handlingMode,
+          recommendedEstablishmentId: updates.recommendedEstablishmentId ?? ticket.recommendedEstablishmentId,
+        },
         details: { reference: ticket.reference },
         triggerRelay: false,
       });
@@ -836,6 +1184,7 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
           authorId: userId,
           type: "PRIORITY_CHANGE",
           content: `Priorité modifiée de ${ticket.priority} à ${priority}`,
+          isPublic: false,
         },
       });
       await recordWorkspaceActivitySafe(tx, {
@@ -861,8 +1210,9 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
         data: {
           ticketId,
           authorId: userId,
-          type: "NOTE",
+          type: isPublic ? "PUBLIC_MESSAGE" : "NOTE",
           content: note.trim(),
+          isPublic: Boolean(isPublic),
         },
       });
       await recordWorkspaceActivitySafe(tx, {
@@ -876,7 +1226,7 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
         severity: "INFO",
         retentionClass: "OPERATIONAL",
         source: "WEB_APP",
-        details: { reference: ticket.reference },
+        details: { reference: ticket.reference, isPublic: Boolean(isPublic) },
         triggerRelay: false,
       });
     }
@@ -891,11 +1241,196 @@ export async function updateTicket(workspaceId, ticketId, userId, userRole, upda
     return savedTicket;
   });
 
+  if (updates.handlingMode === HANDLING_MODES.IN_AGENCY || updates.handlingMode === HANDLING_MODES.HYBRID) {
+    notifyTicketStakeholders(workspaceId, {
+      eventType: NOTIFICATION_TYPES.TICKET_AGENCY_VISIT_SCHEDULED,
+      ticket: updated,
+      actorUserId: userId,
+      includeAssignedAgent: true,
+      includeSupervisors: true,
+    }).catch(() => {});
+  }
+  if (updates.priority === "URGENT") {
+    notifyTicketStakeholders(workspaceId, {
+      eventType: NOTIFICATION_TYPES.TICKET_URGENT_ALERT,
+      ticket: updated,
+      actorUserId: userId,
+      includeAssignedAgent: true,
+      includeSupervisors: true,
+    }).catch(() => {});
+  }
+
+  // Sync newly provided customerEmail back to linked conversation if missing
+  if (updates.customerEmail && updated.conversationId) {
+    await prisma.conversation
+      .updateMany({
+        where: { id: updated.conversationId, OR: [{ customerEmail: null }, { customerEmail: "" }] },
+        data: { customerEmail: updates.customerEmail },
+      })
+      .catch(() => {});
+  }
+
+  // Real-time refresh of the live ticket card inside the customer's public conversation
+  if (updated.conversationId) {
+    publishPublicChatEvent(updated.conversationId, {
+      type: "TICKET_LINKED",
+      conversationId: updated.conversationId,
+      reference: updated.reference,
+      title: updated.title,
+      status: updated.status,
+    }).catch(() => {});
+  }
+
+  // Non-blocking Resend customer lifecycle emails (only when customerEmail is present)
+  if (updated.customerEmail) {
+    if (updates.status === "RESOLVED") {
+      dispatchTicketCustomerEmailJob({
+        workspaceId,
+        ticketId: updated.id,
+        eventType: "TICKET_RESOLVED",
+        resolutionSummary: updates.resolutionSummary || updated.resolutionSummary || null,
+        autoCloseAt: updated.autoCloseAt || null,
+        dedupeSuffix: `res-${updated.reopenCount || 0}`,
+      }).catch(() => {});
+    } else if (updates.status === "CLOSED") {
+      dispatchTicketCustomerEmailJob({
+        workspaceId,
+        ticketId: updated.id,
+        eventType: "TICKET_CLOSED",
+        dedupeSuffix: `closed-${updated.reopenCount || 0}`,
+      }).catch(() => {});
+    } else if (updates.status === "WAITING_CUSTOMER") {
+      dispatchTicketCustomerEmailJob({
+        workspaceId,
+        ticketId: updated.id,
+        eventType: "TICKET_INFO_REQUESTED",
+        messagePreview: hasNote && isPublic ? note.trim() : null,
+      }).catch(() => {});
+    } else if (
+      updates.handlingMode === HANDLING_MODES.IN_AGENCY ||
+      updates.handlingMode === HANDLING_MODES.HYBRID
+    ) {
+      dispatchTicketCustomerEmailJob({
+        workspaceId,
+        ticketId: updated.id,
+        eventType: "TICKET_AGENCY_INSTRUCTIONS",
+        dedupeSuffix: updates.handlingMode.toLowerCase(),
+      }).catch(() => {});
+    } else if (hasNote && isPublic) {
+      dispatchTicketCustomerEmailJob({
+        workspaceId,
+        ticketId: updated.id,
+        eventType: "TICKET_PUBLIC_REPLY",
+        messagePreview: note.trim(),
+      }).catch(() => {});
+    }
+  }
+
   triggerAuditRelayAsync(workspaceId);
   if (hasUpdates) {
     invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+    const pulseEventType = updates.status
+      ? PULSE_EVENT_TYPES.TICKET_STATUS_CHANGED
+      : updates.priority
+      ? PULSE_EVENT_TYPES.TICKET_PRIORITY_CHANGED
+      : PULSE_EVENT_TYPES.TICKET_UPDATED;
+
+    publishPulseTicketEvent(workspaceId, {
+      type: pulseEventType,
+      ticketId: updated.id,
+      reference: updated.reference,
+      title: updated.title,
+      description: updated.description,
+      category: updated.category,
+      status: updated.status,
+      priority: updated.priority,
+      customerName: updated.customerName,
+      customerPhone: updated.customerPhone,
+      customerEmail: updated.customerEmail,
+      assignedAgentId: updated.assignedAgentId,
+      conversationId: updated.conversationId,
+      slaDueAt: updated.slaDueAt ? updated.slaDueAt.toISOString() : null,
+      resolvedAt: updated.resolvedAt ? updated.resolvedAt.toISOString() : null,
+      closedAt: updated.closedAt ? updated.closedAt.toISOString() : null,
+      updatedAt: updated.updatedAt?.toISOString() || new Date().toISOString(),
+    }).catch(() => {});
   }
   return updated;
+}
+
+/**
+ * Update customerEmail (optional) and resend the stylized ticket tracking & QR email via Resend.
+ */
+export async function resendTicketCustomerEmail(
+  workspaceId,
+  ticketId,
+  userId,
+  userRole,
+  { customerEmail } = {}
+) {
+  const { ticket, permissions } = await getTicketDetails(workspaceId, ticketId, userId, userRole);
+  if (!permissions.canUpdate) {
+    const err = new Error("Action non autorisée en lecture seule.");
+    err.status = 403;
+    throw err;
+  }
+
+  let targetEmail = ticket.customerEmail || "";
+  if (typeof customerEmail === "string" && customerEmail.trim()) {
+    const clean = customerEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      const err = new Error("Veuillez saisir une adresse e-mail client valide.");
+      err.status = 400;
+      throw err;
+    }
+    targetEmail = clean;
+    await prisma.ticket.update({
+      where: { id: ticket.id },
+      data: { customerEmail: targetEmail },
+    });
+    if (ticket.conversationId) {
+      await prisma.conversation
+        .updateMany({
+          where: { id: ticket.conversationId, OR: [{ customerEmail: null }, { customerEmail: "" }] },
+          data: { customerEmail: targetEmail },
+        })
+        .catch(() => {});
+      publishPublicChatEvent(ticket.conversationId, {
+        type: "TICKET_LINKED",
+        conversationId: ticket.conversationId,
+        reference: ticket.reference,
+        title: ticket.title,
+        status: ticket.status,
+      }).catch(() => {});
+    }
+  }
+
+  if (!targetEmail) {
+    const err = new Error("Aucune adresse e-mail client renseignée sur ce dossier.");
+    err.status = 400;
+    throw err;
+  }
+
+  const eventType =
+    ticket.status === "CLOSED"
+      ? "TICKET_CLOSED"
+      : ticket.status === "RESOLVED"
+      ? "TICKET_RESOLVED"
+      : ticket.handlingMode === HANDLING_MODES.IN_AGENCY || ticket.handlingMode === HANDLING_MODES.HYBRID
+      ? "TICKET_AGENCY_INSTRUCTIONS"
+      : "TICKET_CREATED";
+
+  await dispatchTicketCustomerEmailJob({
+    workspaceId,
+    ticketId: ticket.id,
+    eventType,
+    resolutionSummary: ticket.resolutionSummary || null,
+    autoCloseAt: ticket.autoCloseAt || null,
+    dedupeSuffix: `resend-${Date.now()}`,
+  });
+
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+  return { sent: true, email: targetEmail, eventType };
 }
 
 /**
@@ -1025,19 +1560,127 @@ export async function shareTicket(workspaceId, ticketId, currentUserId, userRole
     }).catch(() => {});
   }
 
+  publishPulseTicketEvent(workspaceId, {
+    type: PULSE_EVENT_TYPES.TICKET_SHARED,
+    ticketId: ticket.id,
+    reference: ticket.reference,
+    title: ticket.title,
+    status: ticket.status,
+    priority: ticket.priority,
+    customerName: ticket.customerName,
+    assignedAgentId: ticket.assignedAgentId,
+    conversationId: ticket.conversationId,
+    sharedAgentId: targetAgentId,
+    accessLevel,
+    updatedAt: new Date().toISOString(),
+  }).catch(() => {});
+
   return share;
 }
 
 /**
- * Reassign a ticket to another agent (Supervisor / Owner / Admin only)
+ * Revoke an existing ticket share (owner of ticket or supervisor)
  */
-export async function reassignTicket(workspaceId, ticketId, currentUserId, userRole, { newAgentId, reason }) {
+export async function revokeTicketShare(workspaceId, ticketId, currentUserId, userRole, targetAgentId) {
+  const { ticket, permissions } = await getTicketDetails(workspaceId, ticketId, currentUserId, userRole);
+
+  if (!permissions.canShare) {
+    const error = new Error("Vous n'avez pas l'autorisation de révoquer ce partage.");
+    error.status = 403;
+    throw error;
+  }
+
+  const existing = await prisma.ticketShare.findUnique({
+    where: { ticketId_agentId: { ticketId, agentId: targetAgentId } },
+    include: { agent: { select: { firstName: true, lastName: true } } },
+  });
+
+  if (!existing) {
+    const error = new Error("Partage introuvable sur ce ticket.");
+    error.status = 404;
+    throw error;
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.ticketShare.delete({
+      where: { id: existing.id },
+    });
+
+    await tx.ticketActivity.create({
+      data: {
+        ticketId,
+        authorId: currentUserId,
+        type: "TICKET_SHARE_REVOKED",
+        content: `Accès partagé révoqué pour ${existing.agent.firstName} ${existing.agent.lastName}.`,
+        isPublic: false,
+      },
+    });
+
+    await recordWorkspaceActivitySafe(tx, {
+      workspaceId,
+      userId: currentUserId,
+      actorType: "HUMAN",
+      category: "TICKET",
+      action: AUDIT_ACTIONS.TICKET_SHARE_REVOKED,
+      entityType: "TICKET",
+      entityId: ticketId,
+      severity: "INFO",
+      retentionClass: "OPERATIONAL",
+      source: "WEB_APP",
+      previousValue: { targetAgentId, accessLevel: existing.accessLevel },
+      details: {
+        reference: ticket.reference,
+        targetName: `${existing.agent.firstName} ${existing.agent.lastName}`.trim(),
+      },
+      triggerRelay: false,
+    });
+  });
+
+  triggerAuditRelayAsync(workspaceId);
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+
+  publishPulseTicketEvent(workspaceId, {
+    type: PULSE_EVENT_TYPES.TICKET_UPDATED,
+    ticketId: ticket.id,
+    reference: ticket.reference,
+    title: ticket.title,
+    status: ticket.status,
+    priority: ticket.priority,
+    customerName: ticket.customerName,
+    assignedAgentId: ticket.assignedAgentId,
+    conversationId: ticket.conversationId,
+    updatedAt: new Date().toISOString(),
+  }).catch(() => {});
+
+  return { revoked: true, ticketId, targetAgentId };
+}
+
+/**
+ * Reassign a ticket to another agent (Supervisor / Owner / Admin only)
+ * Mandatory reason + optional handoff context summary (Section 3.2)
+ */
+export async function reassignTicket(
+  workspaceId,
+  ticketId,
+  currentUserId,
+  userRole,
+  { newAgentId, reason, handoffSummary = null }
+) {
   const isSupervisorOrAbove = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(userRole);
   if (!isSupervisorOrAbove) {
     const error = new Error("Seul un superviseur ou un administrateur peut réaffecter un ticket.");
     error.status = 403;
     throw error;
   }
+
+  const trimmedReason = String(reason || "").trim();
+  if (!trimmedReason || trimmedReason.length < 3) {
+    const error = new Error("Un motif explicite est obligatoire pour transférer un ticket.");
+    error.status = 400;
+    throw error;
+  }
+
+  const trimmedSummary = handoffSummary ? String(handoffSummary).trim() : null;
 
   const ticket = await prisma.ticket.findFirst({
     where: { id: ticketId, workspaceId },
@@ -1091,7 +1734,8 @@ export async function reassignTicket(workspaceId, ticketId, currentUserId, userR
         previousAgentId,
         newAgentId,
         assignedById: currentUserId,
-        reason: reason || "Réaffectation manuelle par un superviseur",
+        reason: trimmedReason,
+        handoffSummary: trimmedSummary,
       },
     });
 
@@ -1100,7 +1744,8 @@ export async function reassignTicket(workspaceId, ticketId, currentUserId, userR
         ticketId,
         authorId: currentUserId,
         type: "REASSIGNMENT",
-        content: `Dossier réaffecté à ${newAgentMembership.user.firstName} ${newAgentMembership.user.lastName}. Motif : ${reason || "Réaffectation opérationnelle"}`,
+        content: `Dossier transféré à ${newAgentMembership.user.firstName} ${newAgentMembership.user.lastName}. Motif : ${trimmedReason}${trimmedSummary ? ` — Contexte : ${trimmedSummary}` : ""}`,
+        isPublic: false,
       },
     });
 
@@ -1120,7 +1765,8 @@ export async function reassignTicket(workspaceId, ticketId, currentUserId, userR
       details: {
         reference: ticket.reference,
         newAgentName: `${newAgentMembership.user.firstName} ${newAgentMembership.user.lastName}`.trim(),
-        reason: reason || null,
+        reason: trimmedReason,
+        handoffSummary: trimmedSummary,
       },
       triggerRelay: false,
     });
@@ -1173,6 +1819,27 @@ export async function reassignTicket(workspaceId, ticketId, currentUserId, userR
 
   invalidateWorkspaceDataCache(workspaceId).catch(() => {});
 
+  const newAgentFullName = `${newAgentMembership.user.firstName} ${newAgentMembership.user.lastName}`.trim();
+  publishPulseTicketEvent(workspaceId, {
+    type: PULSE_EVENT_TYPES.TICKET_REASSIGNED,
+    ticketId: result.id,
+    reference: result.reference,
+    title: result.title,
+    description: result.description,
+    category: result.category,
+    status: result.status,
+    priority: result.priority,
+    customerName: result.customerName,
+    customerPhone: result.customerPhone,
+    customerEmail: result.customerEmail,
+    assignedAgentId: result.assignedAgentId,
+    assignedAgentName: newAgentFullName,
+    previousAgentId: previousAgentId || null,
+    conversationId: result.conversationId,
+    slaDueAt: result.slaDueAt ? result.slaDueAt.toISOString() : null,
+    updatedAt: result.updatedAt?.toISOString() || new Date().toISOString(),
+  }).catch(() => {});
+
   return result;
 }
 
@@ -1210,6 +1877,7 @@ export async function authorizeConversationAccess(
     select: {
       role: true,
       status: true,
+      delegatedPermissions: true,
     },
   });
 
@@ -1238,7 +1906,22 @@ export async function authorizeConversationAccess(
         },
       },
       tickets: {
-        select: { id: true, reference: true, title: true, status: true, priority: true, assignedAgentId: true },
+        select: {
+          id: true,
+          reference: true,
+          title: true,
+          status: true,
+          priority: true,
+          handlingMode: true,
+          customerEmail: true,
+          resolutionSummary: true,
+          publicTokenHash: true,
+          metadata: true,
+          assignedAgentId: true,
+          recommendedEstablishmentId: true,
+          selectedEstablishmentId: true,
+        },
+        orderBy: { createdAt: "desc" },
       },
       ...(includeMessages
         ? {
@@ -1272,8 +1955,15 @@ export async function authorizeConversationAccess(
       (s.agentId === userId || s.agent?.id === userId) &&
       (!s.expiresAt || new Date(s.expiresAt) > now)
   );
+  const isProposedCandidate = isUserProposedForConversation(conversation, userId);
+  const canReadAiSupervision =
+    !isSupervisorOrAbove &&
+    !isAssigned &&
+    isConversationAiManaged(conversation) &&
+    hasWorkspacePermission(membership, PERMISSIONS.AI_CONVERSATIONS_VIEW);
 
-  const canRead = isSupervisorOrAbove || isAssigned || Boolean(shareRecord);
+  const canRead =
+    isSupervisorOrAbove || isAssigned || Boolean(shareRecord) || isProposedCandidate || canReadAiSupervision;
   if (!canRead) {
     const error = new Error("Accès refusé à cette conversation.");
     error.status = 403;
@@ -1285,7 +1975,7 @@ export async function authorizeConversationAccess(
 
   if (requireContribute && !canContribute) {
     const error = new Error(
-      shareRecord?.accessLevel === "READ_ONLY"
+      shareRecord?.accessLevel === "READ_ONLY" || isProposedCandidate || canReadAiSupervision
         ? "Action non autorisée. Votre accès sur cette conversation est en lecture seule."
         : "Vous n'avez pas l'autorisation de participer à cette conversation."
     );
@@ -1293,13 +1983,21 @@ export async function authorizeConversationAccess(
     throw error;
   }
 
+  const myAccessLevel =
+    isSupervisorOrAbove || isAssigned
+      ? "CONTRIBUTE"
+      : shareRecord?.accessLevel || (isProposedCandidate || canReadAiSupervision ? "READ_ONLY" : null);
+
   return {
     conversation,
+    membership,
     effectiveRole,
     canRead,
     canContribute,
     isShared: !isSupervisorOrAbove && !isAssigned && Boolean(shareRecord),
-    myAccessLevel: isSupervisorOrAbove || isAssigned ? "CONTRIBUTE" : shareRecord?.accessLevel || null,
+    isProposedCandidate,
+    canReadAiSupervision,
+    myAccessLevel,
   };
 }
 
@@ -1315,7 +2013,7 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
   const membership = userId
     ? await prisma.membership.findUnique({
         where: { userId_workspaceId: { userId, workspaceId } },
-        select: { role: true, status: true },
+        select: { role: true, status: true, delegatedPermissions: true },
       })
     : null;
 
@@ -1327,10 +2025,35 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
 
   const effectiveRole = membership.role || userRole;
   const isSupervisorOrAbove = [ROLES.OWNER, ROLES.ADMIN, ROLES.MANAGER].includes(effectiveRole);
+  const hasAiViewPerm = hasWorkspacePermission(membership, PERMISSIONS.AI_CONVERSATIONS_VIEW);
+  const wsAiConfig = await getWorkspaceAiAutomationConfig(workspaceId).catch(() => null);
+  const workspaceAutonomyMode = wsAiConfig?.autonomyMode || "COPILOT";
   const now = new Date();
 
   const where = {
     workspaceId,
+  };
+
+  const pendingProposalForMeWhere = {
+    AND: [
+      { assignedAgentId: null },
+      { aiSupervisionState: { path: ["handoff", "status"], equals: "PENDING" } },
+      { aiSupervisionState: { path: ["handoff", "proposedAgentId"], equals: userId } },
+    ],
+  };
+
+  const activeAiManagedWhere = {
+    AND: [
+      { assignedAgentId: null },
+      { aiPaused: false },
+      { status: { notIn: ["RESOLVED", "CLOSED"] } },
+      {
+        OR: [
+          { aiAutoReplyCount: { gt: 0 } },
+          { aiSupervisionState: { path: ["supervisionStatus"], equals: AI_SUPERVISION_STATES.AI_ACTIVE } },
+        ],
+      },
+    ],
   };
 
   if (!isSupervisorOrAbove) {
@@ -1344,8 +2067,13 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
         },
       };
       where.NOT = { assignedAgentId: userId };
+    } else if (scope === "ai") {
+      // Agent AI supervision tab: pending handoff proposals addressed to them + read-only AI conversations if authorized
+      where.OR = hasAiViewPerm
+        ? [pendingProposalForMeWhere, activeAiManagedWhere]
+        : [pendingProposalForMeWhere];
     } else {
-      // Restrict agent strictly to assigned or active non-expired shares (never unassigned/other agents)
+      // Restrict agent strictly to assigned, active shares, or pending handoff proposals addressed to them
       where.OR = [
         { assignedAgentId: userId },
         {
@@ -1356,6 +2084,7 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
             },
           },
         },
+        pendingProposalForMeWhere,
       ];
     }
   } else {
@@ -1373,6 +2102,14 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
       ];
     } else if (scope === "unassigned") {
       where.assignedAgentId = null;
+    } else if (scope === "ai") {
+      where.OR = [
+        activeAiManagedWhere,
+        { aiSupervisionState: { path: ["supervisionStatus"], equals: AI_SUPERVISION_STATES.HANDOFF_PROPOSED } },
+        { aiSupervisionState: { path: ["supervisionStatus"], equals: AI_SUPERVISION_STATES.WAITING_ASSIGNMENT } },
+        { AND: [{ aiPaused: true }, { assignedAgentId: null }] },
+        { aiAutoReplyCount: { gt: 0 } },
+      ];
     } else if (scope === "shared") {
       where.shares = {
         some: {
@@ -1436,14 +2173,27 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
     const isAssigned = conv.assignedAgentId === userId;
     const share = (conv.shares || []).find((s) => s.agentId === userId);
     const isShared = !isSupervisorOrAbove && !isAssigned && Boolean(share);
-    const myAccessLevel = isSupervisorOrAbove || isAssigned ? "CONTRIBUTE" : share?.accessLevel || null;
+    const isProposed = isUserProposedForConversation(conv, userId);
+    const isAiRo = !isSupervisorOrAbove && !isAssigned && !share && (isProposed || (hasAiViewPerm && isConversationAiManaged(conv)));
+    const myAccessLevel =
+      isSupervisorOrAbove || isAssigned
+        ? "CONTRIBUTE"
+        : share?.accessLevel || (isAiRo ? "READ_ONLY" : null);
     const readInfo = unreadMap[conv.id];
+    const aiSupervision = computeConversationSupervisionSnapshot(conv, {
+      workspaceAutonomyMode,
+      viewerUserId: userId,
+      viewerRole: effectiveRole,
+      viewerMembership: membership,
+      myAccessLevel,
+    });
 
     if (!conv.messages || conv.messages.length === 0) {
       return {
         ...conv,
         isShared,
         myAccessLevel,
+        aiSupervision,
         unreadCount: readInfo?.unreadCount || 0,
         lastReadAt: readInfo?.lastReadAt || null,
       };
@@ -1453,6 +2203,7 @@ export async function getMyConversations(workspaceId, userId, userRole, options 
       ...conv,
       isShared,
       myAccessLevel,
+      aiSupervision,
       unreadCount: readInfo?.unreadCount || 0,
       lastReadAt: readInfo?.lastReadAt || null,
       messages: conv.messages.map((m) => {
@@ -1478,7 +2229,7 @@ export async function getConversationDetails(
   userRole,
   { limit = null, beforeId = null } = {}
 ) {
-  const { conversation, isShared, myAccessLevel } = await authorizeConversationAccess(
+  const { conversation, membership, effectiveRole, isShared, myAccessLevel } = await authorizeConversationAccess(
     workspaceId,
     conversationId,
     userId,
@@ -1532,11 +2283,52 @@ export async function getConversationDetails(
   });
 
   const customerTyping = await getCustomerTypingState(conversationId).catch(() => ({ isTyping: false }));
+  const wsAiConfig = await getWorkspaceAiAutomationConfig(workspaceId).catch(() => null);
+  const aiSupervision = computeConversationSupervisionSnapshot(conversation, {
+    workspaceAutonomyMode: wsAiConfig?.autonomyMode || "COPILOT",
+    viewerUserId: userId,
+    viewerRole: effectiveRole,
+    viewerMembership: membership,
+    myAccessLevel,
+  });
+
+  const enrichedTickets = await Promise.all(
+    (conversation.tickets || []).map(async (t) => {
+      const creds = await ensureTicketTrackingToken(t).catch(() => null);
+      const meta = t.metadata && typeof t.metadata === "object" && !Array.isArray(t.metadata) ? t.metadata : {};
+      const satisfaction =
+        meta.satisfaction && Number(meta.satisfaction.score) >= 1
+          ? {
+              score: Number(meta.satisfaction.score),
+              tags: Array.isArray(meta.satisfaction.tags) ? meta.satisfaction.tags : [],
+              comment: meta.satisfaction.comment || null,
+              submittedAt: meta.satisfaction.submittedAt || null,
+            }
+          : null;
+      return {
+        id: t.id,
+        reference: t.reference,
+        title: t.title,
+        status: t.status,
+        priority: t.priority,
+        handlingMode: t.handlingMode || HANDLING_MODES.REMOTE,
+        customerEmail: t.customerEmail || null,
+        resolutionSummary: t.resolutionSummary || null,
+        assignedAgentId: t.assignedAgentId || null,
+        recommendedEstablishmentId: t.recommendedEstablishmentId || null,
+        selectedEstablishmentId: t.selectedEstablishmentId || null,
+        trackingPath: creds?.trackingPath || null,
+        satisfaction,
+      };
+    })
+  );
 
   return {
     ...conversation,
+    tickets: enrichedTickets,
     isShared,
     myAccessLevel,
+    aiSupervision,
     messages: hydratedMessages,
     hasMoreMessages,
     totalMessagesCount,
@@ -1595,13 +2387,46 @@ export async function sendConversationMessage(
     },
   });
 
+  const shouldTriggerHumanTakeover = !isInternalNote && !conversation.aiPaused;
+  const prevSupOnReply =
+    conversation.aiSupervisionState && typeof conversation.aiSupervisionState === "object"
+      ? conversation.aiSupervisionState
+      : {};
+
   await prisma.conversation.update({
     where: { id: conversationId },
     data: {
       lastMessageAt: new Date(),
       status: isInternalNote ? conversation.status : "WAITING_CUSTOMER",
+      ...(!isInternalNote
+        ? {
+            aiPaused: true,
+            aiPausedReason: conversation.aiPausedReason || "HUMAN_TAKEOVER",
+            aiSupervisionState: {
+              ...prevSupOnReply,
+              supervisionStatus: AI_SUPERVISION_STATES.HUMAN_ASSIGNED,
+              humanTakeover: prevSupOnReply.humanTakeover || {
+                byUserId: userId,
+                byUserName: senderName,
+                at: new Date().toISOString(),
+                mode: "REPLY_TAKEOVER",
+              },
+            },
+          }
+        : {}),
     },
   });
+
+  if (shouldTriggerHumanTakeover) {
+    publishPulseEvent(workspaceId, {
+      type: PULSE_EVENT_TYPES.CONVERSATION_UPDATED,
+      conversationId,
+      assignedAgentId: conversation.assignedAgentId,
+      aiPaused: true,
+      aiPausedReason: "HUMAN_TAKEOVER",
+      status: "WAITING_CUSTOMER",
+    }).catch(() => {});
+  }
 
   const buildAgentAttachmentUrl = (fileName) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/agent/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(fileName)}`;
@@ -1671,11 +2496,18 @@ export async function sendConversationMessage(
       typingAgentName: null,
     }).catch(() => {});
 
+    const publicSenderName =
+      message.senderType === "AI"
+        ? "Assistant"
+        : message.senderType === "SYSTEM"
+        ? "Système"
+        : "Conseiller";
+
     publishPublicChatEvent(conversationId, {
       type: "MESSAGE_CREATED",
       messageId: message.id,
       senderType: message.senderType,
-      senderName: message.senderName,
+      senderName: publicSenderName,
       content: parsedMsg.content,
       replyTo: parsedMsg.replyTo || null,
       attachments: parsedMsg.attachments.map((a) => ({
@@ -1705,7 +2537,98 @@ export async function sendConversationMessage(
     content: parsedMsg.content,
     attachments: parsedMsg.attachments,
     replyTo: parsedMsg.replyTo || null,
+    aiPaused: !isInternalNote ? true : Boolean(conversation.aiPaused),
   };
+}
+
+/**
+ * Pause or resume Controlled Automation AI on a specific conversation thread.
+ * Resuming resets consecutive turn & diagnostic counters so the assistant starts cleanly.
+ */
+export async function toggleConversationAiPause(
+  workspaceId,
+  conversationId,
+  userId,
+  userRole,
+  { paused }
+) {
+  const { conversation } = await authorizeConversationAccess(
+    workspaceId,
+    conversationId,
+    userId,
+    userRole,
+    { requireContribute: true }
+  );
+
+  const nextPaused = Boolean(paused);
+  const nextReason = nextPaused ? "MANUAL_PAUSE" : null;
+
+  const prevSup =
+    conversation.aiSupervisionState && typeof conversation.aiSupervisionState === "object"
+      ? conversation.aiSupervisionState
+      : {};
+  const nextSupOnPause = {
+    ...prevSup,
+    supervisionStatus: nextPaused
+      ? conversation.assignedAgentId
+        ? AI_SUPERVISION_STATES.HUMAN_ASSIGNED
+        : AI_SUPERVISION_STATES.AI_PAUSED
+      : conversation.assignedAgentId
+        ? AI_SUPERVISION_STATES.HUMAN_ASSIGNED
+        : AI_SUPERVISION_STATES.AI_ACTIVE,
+  };
+
+  const updated = await prisma.conversation.update({
+    where: { id: conversationId },
+    data: {
+      aiPaused: nextPaused,
+      aiPausedReason: nextReason,
+      aiSupervisionState: nextSupOnPause,
+      ...(nextPaused
+        ? {}
+        : { aiAutoReplyCount: 0, aiClarificationCount: 0, aiDiagnosticSent: false }),
+    },
+    select: {
+      id: true,
+      workspaceId: true,
+      assignedAgentId: true,
+      status: true,
+      aiPaused: true,
+      aiPausedReason: true,
+      aiAutoReplyCount: true,
+      aiDiagnosticSent: true,
+      aiSupervisionState: true,
+    },
+  });
+
+  await recordWorkspaceActivitySafe(prisma, {
+    workspaceId,
+    userId,
+    actorType: "HUMAN",
+    category: "CONVERSATION",
+    action: AUDIT_ACTIONS.COPILOT_AI_PAUSED_TOGGLED,
+    entityType: "CONVERSATION",
+    entityId: conversationId,
+    severity: "INFO",
+    retentionClass: "OPERATIONAL",
+    source: "WEB_APP",
+    previousValue: { aiPaused: Boolean(conversation.aiPaused) },
+    newValue: { aiPaused: nextPaused, aiPausedReason: nextReason },
+    details: { customerName: conversation.customerName },
+  }).catch(() => {});
+
+  publishPulseEvent(workspaceId, {
+    type: PULSE_EVENT_TYPES.CONVERSATION_UPDATED,
+    conversationId,
+    assignedAgentId: updated.assignedAgentId,
+    aiPaused: updated.aiPaused,
+    aiPausedReason: updated.aiPausedReason,
+    status: updated.status,
+  }).catch(() => {});
+
+  invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+
+  return updated;
 }
 
 /**
@@ -1743,7 +2666,7 @@ export async function emitAgentConversationTyping(
     publishPublicChatEvent(conversationId, {
       type: "TYPING",
       isEnterpriseTyping: Boolean(isTyping),
-      typingAgentName: Boolean(isTyping) ? agentName : null,
+      typingAgentName: Boolean(isTyping) ? "Un conseiller" : null,
     }),
     publishPulseTypingEvent(workspaceId, {
       conversationId,
@@ -2146,6 +3069,29 @@ export async function linkTicketToConversation(workspaceId, conversationId, user
       },
     });
     invalidateWorkspaceDataCache(workspaceId).catch(() => {});
+    const linkedAgentName = updated.assignedAgent
+      ? [updated.assignedAgent.firstName, updated.assignedAgent.lastName].filter(Boolean).join(" ").trim()
+      : null;
+    publishPulseTicketEvent(workspaceId, {
+      type: PULSE_EVENT_TYPES.TICKET_UPDATED,
+      ticketId: updated.id,
+      reference: updated.reference,
+      title: updated.title,
+      status: updated.status,
+      priority: updated.priority,
+      customerName: updated.customerName,
+      assignedAgentId: updated.assignedAgentId,
+      assignedAgentName: linkedAgentName,
+      conversationId: updated.conversationId,
+      updatedAt: updated.updatedAt?.toISOString() || new Date().toISOString(),
+    }).catch(() => {});
+    publishPublicChatEvent(conversation.id, {
+      type: "TICKET_LINKED",
+      conversationId: conversation.id,
+      reference: updated.reference,
+      title: updated.title,
+      status: updated.status,
+    }).catch(() => {});
     return updated;
   }
 
@@ -2153,6 +3099,27 @@ export async function linkTicketToConversation(workspaceId, conversationId, user
     const error = new Error("Le titre du ticket est obligatoire.");
     error.status = 400;
     throw error;
+  }
+
+  const rawPayloadEmail = typeof payload.customerEmail === "string" ? payload.customerEmail.trim() : "";
+  const resolvedCustomerEmail = rawPayloadEmail || conversation.customerEmail || null;
+  const rawPayloadPhone = typeof payload.customerPhone === "string" ? payload.customerPhone.trim() : "";
+  const resolvedCustomerPhone = rawPayloadPhone || conversation.customerPhone || null;
+
+  // Sync newly provided email/phone back to the conversation if missing so future notifications reach the customer
+  if (
+    (rawPayloadEmail && !conversation.customerEmail) ||
+    (rawPayloadPhone && !conversation.customerPhone)
+  ) {
+    await prisma.conversation
+      .update({
+        where: { id: conversation.id },
+        data: {
+          ...(rawPayloadEmail && !conversation.customerEmail ? { customerEmail: rawPayloadEmail } : {}),
+          ...(rawPayloadPhone && !conversation.customerPhone ? { customerPhone: rawPayloadPhone } : {}),
+        },
+      })
+      .catch(() => {});
   }
 
   return createTicket(
@@ -2164,11 +3131,15 @@ export async function linkTicketToConversation(workspaceId, conversationId, user
       category: payload.category || conversation.category || "Général",
       priority: payload.priority || conversation.priority || "MEDIUM",
       customerName: conversation.customerName,
-      customerPhone: conversation.customerPhone,
-      customerEmail: conversation.customerEmail,
+      customerPhone: resolvedCustomerPhone,
+      customerEmail: resolvedCustomerEmail,
       conversationId: conversation.id,
       assignedAgentId: payload.assignedAgentId,
       autoAssign: payload.autoAssign,
+      handlingMode: payload.handlingMode,
+      sourceOrigin: payload.sourceOrigin || "CONVERSATION",
+      recommendedEstablishmentId: payload.recommendedEstablishmentId,
+      selectedEstablishmentId: payload.selectedEstablishmentId,
     },
     userRole
   );

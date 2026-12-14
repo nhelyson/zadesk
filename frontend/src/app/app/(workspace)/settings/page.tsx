@@ -528,20 +528,21 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-5 pb-16 text-[#0D1B3D]">
-      {/* Barre d'actions compacte en haut à droite (sans bloc titre redondant) */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Barre d'actions compacte */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E4DF] pb-3">
         <div className="flex items-center gap-2 text-xs text-slate-500">
-          <span className={`w-1.5 h-1.5 rounded-full ${isPublic ? 'bg-[#22C55E]' : 'bg-slate-300'}`} />
+          <span className={`w-1.5 h-1.5 rounded-full ${isPublic ? 'bg-[#16A34A]' : 'bg-slate-300'}`} />
           <span>
-            {name || 'Entreprise'} · {isPublic ? 'Guichet public actif' : 'Guichet masqué'}
+            <strong className="text-[#0D1B3D] font-medium">{name || 'Entreprise'}</strong> ·{' '}
+            {isPublic ? 'Guichet public actif' : 'Guichet masqué'}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <Link
             href={`/entreprises/${slug}`}
             target="_blank"
-            className="px-3 min-h-[38px] rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#F4F3EF] text-[#0D1B3D] text-xs font-medium flex items-center gap-1.5 transition-colors"
+            className="px-3 h-8 rounded-md border border-[#E5E4DF] bg-white hover:bg-[#FAFAF8] text-[#0D1B3D] text-xs font-medium flex items-center gap-1.5 transition-colors"
           >
             <span>Aperçu public</span>
             <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
@@ -551,7 +552,7 @@ export default function SettingsPage() {
             type="button"
             onClick={() => handleSave()}
             disabled={saving}
-            className="px-4 min-h-[38px] rounded-lg bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-all flex items-center gap-2 active:scale-[0.98] cursor-pointer disabled:opacity-50"
+            className="px-3.5 h-8 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-medium transition-colors flex items-center gap-1.5 active:scale-[0.98] cursor-pointer disabled:opacity-50"
           >
             {saving ? <RotateCcw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
             <span>{saving ? 'Enregistrement…' : 'Enregistrer'}</span>
@@ -622,14 +623,14 @@ export default function SettingsPage() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`w-full text-left px-3 py-2 rounded-lg text-[13px] transition-colors cursor-pointer ${
+                className={`w-full text-left px-2.5 h-8 rounded-md text-[13px] transition-colors cursor-pointer ${
                   active
                     ? tab.danger
-                      ? 'bg-rose-50 text-rose-700 font-semibold'
-                      : 'bg-[#ECEAE3] text-[#0D1B3D] font-semibold'
+                      ? 'bg-rose-50 text-rose-700 font-medium border border-rose-200/80'
+                      : 'bg-white text-[#0D1B3D] font-medium border border-[#E5E4DF] shadow-[0_1px_1px_rgba(13,27,61,0.03)]'
                     : tab.danger
-                    ? 'text-rose-600/80 hover:bg-rose-50/60 font-medium'
-                    : 'text-slate-600 hover:bg-[#F4F3EF] hover:text-[#0D1B3D] font-medium'
+                    ? 'text-rose-600/80 hover:bg-rose-50/60'
+                    : 'text-slate-600 hover:bg-[#EAE8E1]/60 hover:text-[#0D1B3D]'
                 }`}
               >
                 {tab.label}

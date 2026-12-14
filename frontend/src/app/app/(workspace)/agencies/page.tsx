@@ -758,32 +758,32 @@ export default function EstablishmentsPage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {establishments.length > 0 && (
-            <div className="flex items-center gap-0.5 bg-[#F4F3EF] p-1 rounded-full border border-[#E5E4DF] text-xs">
-              <button
-                type="button"
-                onClick={() => setViewMode('carousel')}
-                className={`px-3 h-7 rounded-full flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 ${
-                  viewMode === 'carousel'
-                    ? 'bg-white text-[#0D1B3D] font-semibold shadow-xs'
-                    : 'text-slate-600 hover:text-[#0D1B3D]'
-                }`}
-              >
-                <GalleryHorizontalEnd className="w-3.5 h-3.5" />
-                <span>Carrousel</span>
-              </button>
+            <div className="flex items-center gap-0.5 bg-[#F5F4F0] p-0.5 rounded-md border border-[#E5E4DF] text-xs">
               <button
                 type="button"
                 onClick={() => setViewMode('list')}
-                className={`px-3 h-7 rounded-full flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 ${
+                className={`px-2.5 h-7 rounded flex items-center gap-1.5 transition-colors cursor-pointer ${
                   viewMode === 'list'
-                    ? 'bg-white text-[#0D1B3D] font-semibold shadow-xs'
+                    ? 'bg-white text-[#0D1B3D] font-medium border border-[#E2E0D8]'
                     : 'text-slate-600 hover:text-[#0D1B3D]'
                 }`}
               >
                 <LayoutList className="w-3.5 h-3.5" />
                 <span>Liste</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('carousel')}
+                className={`px-2.5 h-7 rounded flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  viewMode === 'carousel'
+                    ? 'bg-white text-[#0D1B3D] font-medium border border-[#E2E0D8]'
+                    : 'text-slate-600 hover:text-[#0D1B3D]'
+                }`}
+              >
+                <GalleryHorizontalEnd className="w-3.5 h-3.5" />
+                <span>Vitrine</span>
               </button>
             </div>
           )}
@@ -793,7 +793,7 @@ export default function EstablishmentsPage() {
             onClick={fetchEstablishments}
             disabled={isLoading}
             title="Actualiser"
-            className="w-9 h-9 rounded-full bg-white hover:bg-[#F4F3EF] text-slate-600 border border-[#E5E4DF] transition-all active:scale-95 flex items-center justify-center cursor-pointer"
+            className="w-8 h-8 rounded-md bg-white hover:bg-[#FAFAF8] text-slate-600 border border-[#E5E4DF] transition-colors flex items-center justify-center cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-[#0D1B3D]' : ''}`} />
           </button>
@@ -802,7 +802,7 @@ export default function EstablishmentsPage() {
             <button
               type="button"
               onClick={handleOpenCreateModal}
-              className="px-4 h-9 rounded-full bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
+              className="px-3 h-8 rounded-md bg-[#0D1B3D] hover:bg-[#152C61] text-white text-xs font-medium active:scale-[0.98] transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Ajouter un établissement</span>
@@ -846,23 +846,23 @@ export default function EstablishmentsPage() {
       {/* Search & Filters + Showcase */}
       {(isLoading || establishments.length > 0) && (
         <>
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 border-b border-[#E5E4DF] pb-3.5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 border-b border-[#E5E4DF] pb-3">
             <div className="relative w-full md:w-72">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 placeholder="Rechercher nom, ville, adresse…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full h-9 pl-9 pr-3.5 rounded-full bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] placeholder:text-slate-400 focus:outline-none focus:border-[#0D1B3D] transition-colors"
+                className="w-full h-8 pl-8 pr-3 rounded-md bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] placeholder:text-slate-400 focus:outline-none focus:border-[#0D1B3D] transition-colors"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <select
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
-                className="h-9 px-3.5 rounded-full bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
+                className="h-8 px-2.5 rounded-md bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
               >
                 <option value="ALL">Tous les types ({establishments.length})</option>
                 <option value="HEADQUARTERS">Sièges sociaux</option>
@@ -878,7 +878,7 @@ export default function EstablishmentsPage() {
               <select
                 value={visibilityFilter}
                 onChange={(e) => setVisibilityFilter(e.target.value)}
-                className="h-9 px-3.5 rounded-full bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
+                className="h-8 px-2.5 rounded-md bg-white border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:outline-none focus:border-[#0D1B3D] cursor-pointer"
               >
                 <option value="ALL">Toutes visibilités</option>
                 <option value="PUBLIC">Visible page SAV</option>
@@ -893,7 +893,7 @@ export default function EstablishmentsPage() {
                     setTypeFilter('ALL');
                     setVisibilityFilter('ALL');
                   }}
-                  className="h-9 px-3 rounded-full text-xs text-slate-600 hover:text-[#0D1B3D] hover:bg-[#F4F3EF] transition-colors cursor-pointer"
+                  className="h-8 px-2.5 rounded-md text-xs text-slate-600 hover:text-[#0D1B3D] hover:bg-[#F5F4F0] transition-colors cursor-pointer"
                 >
                   Réinitialiser
                 </button>

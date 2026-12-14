@@ -15,14 +15,18 @@ import { useWorkspace } from '@/components/workspace/WorkspaceContext';
 import { agentApi, workspaceApi } from '@/lib/api';
 import {
   AgentConversationItem,
+  ConversationCopilotState,
   ConversationReplyTo,
 } from '@/types/workspace';
 import {
   PulseConstellationCanvas,
   PulseCanvasMessageEvent,
   PulseCanvasNewNodeEvent,
+  PulseCanvasTicketEvent,
 } from '@/components/pulse/PulseConstellationCanvas';
-import { PulseConversationDrawer } from '@/components/pulse/PulseConversationDrawer';
+import { PulseConversationSheet } from '@/components/pulse/PulseConversationSheet';
+import { PulseTicketSheet } from '@/components/pulse/PulseTicketSheet';
+import type { PulseTicketItem, SpatialTicketNode } from '@/components/pulse/pulseSpatialLayout';
 import {
   PulseReadStore,
   getPulseReadStorageKey,
@@ -35,6 +39,9 @@ import {
   matchesConversationFilter,
   matchesConversationSearch,
   applyIncomingPulseEventToConversations,
+  applyIncomingPulseEventToTickets,
+  normalizeWorkspaceTicketToPulse,
+  normalizeAgentTicketToPulse,
   getConversationLastTimestamp,
 } from '@/components/pulse/pulseState';
 import { ConversationListPane } from '@/components/conversations/ConversationListPane';
@@ -52,8 +59,10 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
   const {
     currentWorkspace,
     userRole,
+    actualRole,
     user,
     sseStatus: globalSseStatus,
+    myPresence,
     setActiveViewedConversationId,
     dismissPulseConversationNotifications,
     setIsMobileConversationThread,
@@ -63,22 +72,149 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
 
   const [viewMode, setViewMode] = useState<'classic' | 'pulse'>('classic');
   const prefersReducedMotion = useReducedMotion();
+
+  const switchViewMode = useCallback((nextMode: 'classic' | 'pulse') => {
+    setViewMode(nextMode);
+    if (typeof window !== 'undefined' && !previewConversations) {
+      const url = new URL(window.location.href);
+      if (nextMode === 'pulse') {
+        url.searchParams.set('view', 'pulse');
+      } else {
+        url.searchParams.delete('view');
+      }
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      window.dispatchEvent(
+        new CustomEvent('zalisk:conversations-view-changed', { detail: { view: nextMode } })
+      );
+    }
+  }, [previewConversations]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || previewConversations) return;
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      setViewMode(params.get('view') === 'pulse' ? 'pulse' : 'classic');
+    };
+    syncFromUrl();
+
+    const handleCustom = (event: Event) => {
+      const detail = (event as CustomEvent<{ view?: 'classic' | 'pulse' }>).detail;
+      if (detail?.view === 'pulse' || detail?.view === 'classic') {
+        setViewMode(detail.view);
+      }
+    };
+
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('zalisk:conversations-view-changed', handleCustom);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('zalisk:conversations-view-changed', handleCustom);
+    };
+  }, [previewConversations]);
   const [conversations, setConversations] = useState<AgentConversationItem[]>(
     previewConversations || []
   );
+  const [pulseTickets, setPulseTickets] = useState<PulseTicketItem[]>([]);
+  const [selectedPulseTicketNode, setSelectedPulseTicketNode] = useState<SpatialTicketNode | null>(null);
+  const [ticketPulseEvent, setTicketPulseEvent] = useState<PulseCanvasTicketEvent | null>(null);
   const [activeConvId, setActiveConvId] = useState<string | null>(
     previewConversations?.[0]?.id || null
   );
   const [loading, setLoading] = useState(!previewConversations);
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
-  const [convScope, setConvScope] = useState<'default' | 'mine' | 'shared' | 'unassigned'>('default');
+  const [convScope, setConvScope] = useState<'default' | 'mine' | 'shared' | 'unassigned' | 'ai'>('default');
   const [searchTerm, setSearchTerm] = useState('');
   const isSupervisor = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
+  const isActualSupervisor = ['OWNER', 'ADMIN', 'MANAGER'].includes(actualRole);
+  const pulseContext: 'workspace' | 'agent' = userRole === 'AGENT' ? 'agent' : 'workspace';
+  const [myAvailability, setMyAvailability] = useState<'AVAILABLE' | 'BUSY' | 'DND'>('AVAILABLE');
+  const [availabilityBusy, setAvailabilityBusy] = useState(false);
+
+  // Isole filtres et sélection lors d'un changement de contexte (Workspace ↔ Espace Agent)
+  const prevPulseContextRef = useRef(pulseContext);
+  useEffect(() => {
+    if (prevPulseContextRef.current !== pulseContext) {
+      prevPulseContextRef.current = pulseContext;
+      setFilterStatus('ALL');
+      setConvScope('default');
+      setSearchTerm('');
+      setIsPulseDrawerOpen(false);
+      setSelectedPulseTicketNode(null);
+    }
+  }, [pulseContext]);
+
+  // Charge la disponibilité réelle du conseiller pour le Hub personnel Pulse Agent
+  useEffect(() => {
+    if (previewConversations || !currentWorkspace?.id) return;
+    let cancelled = false;
+    agentApi
+      .getProfile(currentWorkspace.id)
+      .then((profile: any) => {
+        if (cancelled) return;
+        const av = String(profile?.availability || '').toUpperCase();
+        if (av === 'AVAILABLE' || av === 'BUSY' || av === 'DND') {
+          setMyAvailability(av);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [previewConversations, currentWorkspace?.id]);
+
+  const handleUpdateMyAvailability = useCallback(
+    async (nextAvailability: 'AVAILABLE' | 'BUSY' | 'DND') => {
+      if (!currentWorkspace?.id || previewConversations || availabilityBusy) return;
+      setAvailabilityBusy(true);
+      try {
+        await agentApi.updateProfile(currentWorkspace.id, { availability: nextAvailability });
+        setMyAvailability(nextAvailability);
+      } catch (err: any) {
+        setFeedback({
+          type: 'error',
+          text: err?.message || 'Impossible de mettre à jour votre disponibilité.',
+        });
+      } finally {
+        setAvailabilityBusy(false);
+      }
+    },
+    [currentWorkspace?.id, previewConversations, availabilityBusy]
+  );
 
   // Mobile navigation & drawers
   const [isMobileViewingThread, setIsMobileViewingThread] = useState(false);
   const [isContextDrawerOpen, setIsContextDrawerOpen] = useState(false);
+  const [contextDrawerTab, setContextDrawerTab] = useState<'dossier' | 'copilot'>('dossier');
   const [isPulseDrawerOpen, setIsPulseDrawerOpen] = useState(false);
+
+  // Copilote IA (RAG + Vision/OCR) state — strictement en mode COPILOT (aucun envoi automatique)
+  const [copilotState, setCopilotState] = useState<ConversationCopilotState | null>(null);
+  const [copilotLoading, setCopilotLoading] = useState(false);
+  const [copilotAnalyzing, setCopilotAnalyzing] = useState(false);
+  const [copilotReformulating, setCopilotReformulating] = useState(false);
+  const [copilotError, setCopilotError] = useState<string | null>(null);
+  const activeUsedCopilotRef = useRef<{ insightId: string; edited: boolean } | null>(null);
+  const [workspaceAutonomyMode, setWorkspaceAutonomyMode] = useState<
+    'COPILOT' | 'CONTROLLED_AUTOMATION' | 'ADVANCED_AUTONOMY'
+  >('COPILOT');
+
+  useEffect(() => {
+    if (previewConversations || !currentWorkspace?.id) return;
+    let cancelled = false;
+    workspaceApi
+      .getAiConfig(currentWorkspace.id)
+      .then((res: any) => {
+        if (cancelled) return;
+        const mode = res?.config?.autonomyMode || res?.runtime?.activeAutonomyMode;
+        if (mode === 'CONTROLLED_AUTOMATION' || mode === 'COPILOT' || mode === 'ADVANCED_AUTONOMY') {
+          setWorkspaceAutonomyMode(mode);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentWorkspace?.id, previewConversations]);
 
   // Active conversation details & pagination
   const [teamMembers, setTeamMembers] = useState<TeamMemberOption[]>([]);
@@ -111,6 +247,7 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
   const [isLinkTicketModalOpen, setIsLinkTicketModalOpen] = useState(false);
   const [ticketTitle, setTicketTitle] = useState('');
   const [ticketPriority, setTicketPriority] = useState('MEDIUM');
+  const [ticketCustomerEmail, setTicketCustomerEmail] = useState('');
   const [creatingTicket, setCreatingTicket] = useState(false);
 
   // Canned responses modal + injection bridge
@@ -320,6 +457,153 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     [previewConversations, currentWorkspace?.id]
   );
 
+  const loadConversationCopilot = useCallback(
+    async (convId: string, isSilent = false) => {
+      if (previewConversations || !currentWorkspace?.id || !convId) return;
+      if (!isSilent) setCopilotLoading(true);
+      setCopilotError(null);
+      try {
+        const data = await agentApi.getConversationCopilot(currentWorkspace.id, convId);
+        if (activeConvIdRef.current === convId) {
+          setCopilotState(data || null);
+        }
+      } catch {
+        // Non-blocking: conversation remains 100% usable if Copilot backend is unavailable
+      } finally {
+        if (!isSilent) setCopilotLoading(false);
+      }
+    },
+    [previewConversations, currentWorkspace?.id]
+  );
+
+  useEffect(() => {
+    activeUsedCopilotRef.current = null;
+    if (!activeConvId) {
+      setCopilotState(null);
+      return;
+    }
+    void loadConversationCopilot(activeConvId);
+  }, [activeConvId, loadConversationCopilot]);
+
+  const handleRefreshCopilot = useCallback(
+    async (forceRefresh = false) => {
+      if (previewConversations || !currentWorkspace?.id || !activeConvId || copilotAnalyzing) return;
+      setCopilotAnalyzing(true);
+      setCopilotError(null);
+      try {
+        const insight = await agentApi.triggerConversationCopilot(currentWorkspace.id, activeConvId, {
+          forceRefresh,
+        });
+        if (activeConvIdRef.current === activeConvId) {
+          setCopilotState((prev) => ({
+            ragEnabled: prev?.ragEnabled ?? true,
+            visionEnabled: prev?.visionEnabled ?? false,
+            storageAvailable: prev?.storageAvailable ?? true,
+            autonomy: prev?.autonomy || {
+              effectiveMode: 'COPILOT',
+              allowAutoSend: false,
+              executionPolicy: 'MANUAL_AGENT_ONLY',
+            },
+            latestInsight: insight,
+            attachmentAnalyses: prev?.attachmentAnalyses || [],
+            ticketProposal: prev?.ticketProposal || null,
+          }));
+          void loadConversationCopilot(activeConvId, true);
+        }
+      } catch (err: any) {
+        setCopilotError(err?.message || "Impossible d'analyser la demande pour le moment.");
+      } finally {
+        setCopilotAnalyzing(false);
+      }
+    },
+    [previewConversations, currentWorkspace?.id, activeConvId, copilotAnalyzing]
+  );
+
+  const handleInsertCopilotText = useCallback(
+    (text: string, meta: { insightId: string; edited: boolean }) => {
+      if (!text.trim() || !currentWorkspace?.id || !activeConvId) return;
+      activeUsedCopilotRef.current = meta;
+      setInjectedCannedSnippet({ id: Date.now(), text: text.trim() });
+      agentApi
+        .trackCopilotProposalEvent(currentWorkspace.id, activeConvId, meta.insightId, {
+          eventType: 'USED',
+          edited: meta.edited,
+        })
+        .catch(() => {});
+      setCopilotState((prev) =>
+        prev?.latestInsight && prev.latestInsight.insightId === meta.insightId
+          ? {
+              ...prev,
+              latestInsight: {
+                ...prev.latestInsight,
+                proposal: {
+                  ...prev.latestInsight.proposal,
+                  usedByAgent: true,
+                  editedByAgent: prev.latestInsight.proposal.editedByAgent || meta.edited,
+                },
+              },
+            }
+          : prev
+      );
+    },
+    [currentWorkspace?.id, activeConvId]
+  );
+
+  const handleReformulateCopilot = useCallback(
+    async (insightId: string, tone: 'concise' | 'empathetic' | 'detailed'): Promise<string | null> => {
+      if (previewConversations || !currentWorkspace?.id || !activeConvId) return null;
+      setCopilotReformulating(true);
+      setCopilotError(null);
+      try {
+        const res = await agentApi.reformulateCopilotProposal(
+          currentWorkspace.id,
+          activeConvId,
+          insightId,
+          tone
+        );
+        const reformulatedText = res?.reformulatedText || null;
+        if (reformulatedText) {
+          setCopilotState((prev) =>
+            prev?.latestInsight && prev.latestInsight.insightId === insightId
+              ? {
+                  ...prev,
+                  latestInsight: {
+                    ...prev.latestInsight,
+                    proposal: {
+                      ...prev.latestInsight.proposal,
+                      currentText: reformulatedText,
+                      reformulationsCount:
+                        res.reformulationsCount ?? prev.latestInsight.proposal.reformulationsCount + 1,
+                    },
+                  },
+                }
+              : prev
+          );
+        }
+        return reformulatedText;
+      } catch (err: any) {
+        setCopilotError(err?.message || 'Reformulation momentanément indisponible.');
+        return null;
+      } finally {
+        setCopilotReformulating(false);
+      }
+    },
+    [previewConversations, currentWorkspace?.id, activeConvId]
+  );
+
+  const handleCopilotProposalEdited = useCallback(
+    (insightId: string) => {
+      if (previewConversations || !currentWorkspace?.id || !activeConvId) return;
+      agentApi
+        .trackCopilotProposalEvent(currentWorkspace.id, activeConvId, insightId, {
+          eventType: 'EDITED',
+          edited: true,
+        })
+        .catch(() => {});
+    },
+    [previewConversations, currentWorkspace?.id, activeConvId]
+  );
+
   const handleLoadOlderMessages = useCallback(async () => {
     if (
       previewConversations ||
@@ -360,8 +644,8 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     activeThreadMessages,
   ]);
 
-  // Team members for reassignment & shares
-  useEffect(() => {
+  // Team members (with live Redis presence + workload) for Pulse anchors, reassignment & shares
+  const fetchTeamMembers = useCallback(() => {
     if (previewConversations || !currentWorkspace?.id) return;
     workspaceApi
       .getTeamMembers(currentWorkspace.id)
@@ -371,13 +655,34 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
       .catch(() => {});
   }, [previewConversations, currentWorkspace?.id]);
 
-  // Fetch conversations list
+  useEffect(() => {
+    fetchTeamMembers();
+    if (previewConversations || !currentWorkspace?.id) return;
+    // Refresh live presence & capacities periodically while in Pulse
+    const timer = setInterval(() => {
+      fetchTeamMembers();
+    }, 25_000);
+    return () => clearInterval(timer);
+  }, [fetchTeamMembers, previewConversations, currentWorkspace?.id]);
+
+  // Fetch conversations list (enforces personal scope in Agent context on top of backend RBAC)
   const fetchConversations = useCallback(
     async (selectId?: string, isSilent = false) => {
       if (previewConversations || !currentWorkspace?.id) return;
       if (!isSilent) setLoading(true);
       try {
-        const data = await agentApi.getConversations(currentWorkspace.id, convScope, {
+        const effectiveFetchScope: 'default' | 'mine' | 'shared' | 'unassigned' | 'ai' =
+          pulseContext === 'agent'
+            ? convScope === 'shared'
+              ? 'shared'
+              : convScope === 'ai'
+              ? 'ai'
+              : isActualSupervisor
+              ? 'mine'
+              : 'default'
+            : convScope;
+
+        const data = await agentApi.getConversations(currentWorkspace.id, effectiveFetchScope, {
           search: searchTerm.trim() || undefined,
           limit: 120,
         });
@@ -402,8 +707,75 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
         if (!isSilent) setLoading(false);
       }
     },
-    [previewConversations, currentWorkspace?.id, convScope, searchTerm]
+    [previewConversations, currentWorkspace?.id, pulseContext, isActualSupervisor, convScope, searchTerm]
   );
+
+  // Fetch authorized tickets for unified Pulse supervision (Workspace vs Agent strict RBAC)
+  const fetchPulseTickets = useCallback(async () => {
+    if (previewConversations || !currentWorkspace?.id) return;
+    try {
+      const unique = new Map<string, PulseTicketItem>();
+
+      if (pulseContext === 'workspace' && isActualSupervisor) {
+        const rawList = await workspaceApi.getTickets(currentWorkspace.id);
+        for (const raw of Array.isArray(rawList) ? rawList : []) {
+          const normalized = normalizeWorkspaceTicketToPulse(raw);
+          if (normalized) unique.set(normalized.id, normalized);
+        }
+      } else {
+        const [assignedRes, sharedList, historyList] = await Promise.all([
+          agentApi.getMyTickets(currentWorkspace.id, { limit: 100 }).catch(() => ({ tickets: [] })),
+          agentApi.getSharedTickets(currentWorkspace.id).catch(() => []),
+          agentApi.getHistoryTickets(currentWorkspace.id).catch(() => []),
+        ]);
+
+        const addAgentTickets = (list: any[], isShared: boolean) => {
+          for (const raw of Array.isArray(list) ? list : []) {
+            const normalized = normalizeAgentTicketToPulse(raw, {
+              isShared,
+              currentUserId: user?.id || null,
+            });
+            if (normalized && !unique.has(normalized.id)) {
+              unique.set(normalized.id, normalized);
+            }
+          }
+        };
+
+        addAgentTickets(assignedRes?.tickets || [], false);
+        addAgentTickets(sharedList || [], true);
+        addAgentTickets((historyList || []).slice(0, 30), false);
+      }
+
+      const nextList = Array.from(unique.values());
+      setPulseTickets(nextList);
+
+      // Keep open ticket sheet synchronized with live server state
+      setSelectedPulseTicketNode((prev) => {
+        if (!prev) return null;
+        const fresh = unique.get(prev.id);
+        if (!fresh) return null;
+        return {
+          ...prev,
+          ticket: fresh,
+          assignedAgentId: fresh.assignedAgentId || null,
+          assignedAgentName: fresh.assignedAgentName || null,
+          isUnassigned: fresh.status === 'PENDING_ASSIGNMENT' || !fresh.assignedAgentId,
+          isResolved: fresh.status === 'RESOLVED' || fresh.status === 'CLOSED',
+          conversationId: fresh.conversationId || null,
+        };
+      });
+    } catch (err) {
+      console.error('Failed to fetch Pulse tickets:', err);
+    }
+  }, [previewConversations, currentWorkspace?.id, pulseContext, isActualSupervisor, user?.id]);
+
+  // Load tickets whenever Pulse is active (and refresh on workspace/context change)
+  useEffect(() => {
+    if (previewConversations || !currentWorkspace?.id) return;
+    if (viewMode === 'pulse') {
+      fetchPulseTickets();
+    }
+  }, [fetchPulseTickets, previewConversations, currentWorkspace?.id, viewMode]);
 
   // Initial + debounced fetch when workspace / scope / search changes
   useEffect(() => {
@@ -518,6 +890,13 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
         fetchConversations(undefined, true);
         if (event.conversationId === activeConvIdRef.current) {
           loadActiveConversationThread(event.conversationId, true);
+          if (isClientMessage && !event.isInternalNote) {
+            setTimeout(() => {
+              if (activeConvIdRef.current === event.conversationId) {
+                void loadConversationCopilot(event.conversationId, true);
+              }
+            }, 2200);
+          }
         }
       } else if (event.type === 'PULSE_CONVERSATION_CREATED' && event.conversationId) {
         setConversations((prev) => applyIncomingPulseEventToConversations(prev, event));
@@ -543,23 +922,63 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
           'CONVERSATION_SHARED',
           'CONVERSATION_UNASSIGNED',
           'HELP_REQUESTED',
+          'AI_SUPERVISION_UPDATED',
+          'AI_HANDOFF_PROPOSED',
+          'AI_HANDOFF_ACCEPTED',
+          'AI_HANDOFF_DECLINED',
+          'AI_HUMAN_TAKEOVER',
         ].includes(event.type)
       ) {
+        if (event.conversationId) {
+          setConversations((prev) => applyIncomingPulseEventToConversations(prev, event));
+        }
         fetchConversations(undefined, true);
+        fetchTeamMembers();
         if (event.conversationId && event.conversationId === activeConvIdRef.current) {
           loadActiveConversationThread(event.conversationId, true);
         }
+      } else if (
+        [
+          'TICKET_CREATED',
+          'TICKET_UPDATED',
+          'TICKET_STATUS_CHANGED',
+          'TICKET_PRIORITY_CHANGED',
+          'TICKET_ASSIGNED',
+          'TICKET_REASSIGNED',
+          'TICKET_SHARED',
+        ].includes(event.type)
+      ) {
+        if (event.ticketId) {
+          setPulseTickets((prev) => applyIncomingPulseEventToTickets(prev, event));
+          setTicketPulseEvent({
+            eventId: event.id,
+            ticketId: event.ticketId,
+            timestamp: Date.now(),
+          });
+        }
+        fetchPulseTickets();
       }
     },
-    [fetchConversations, loadActiveConversationThread, markConversationRead, readStorageKey]
+    [
+      fetchConversations,
+      fetchPulseTickets,
+      fetchTeamMembers,
+      loadActiveConversationThread,
+      loadConversationCopilot,
+      markConversationRead,
+      readStorageKey,
+    ]
   );
 
   const handleFullSync = useCallback(async () => {
-    await fetchConversations(undefined, true);
+    await Promise.all([
+      fetchConversations(undefined, true),
+      viewMode === 'pulse' ? fetchPulseTickets() : Promise.resolve(),
+    ]);
     if (activeConvIdRef.current) {
       await loadActiveConversationThread(activeConvIdRef.current, true);
     }
-  }, [fetchConversations, loadActiveConversationThread]);
+  }, [fetchConversations, fetchPulseTickets, loadActiveConversationThread, viewMode]);
 
   const sseStatus = previewConversations ? 'connected' : globalSseStatus;
 
@@ -736,6 +1155,18 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
         setActiveThreadMessages((prev) =>
           prev.some((m) => m.id === savedMsg.id) ? prev : [...prev, savedMsg]
         );
+        // Traceability: if agent manually sent a client reply after using a Copilot proposal
+        if (!payload.isInternalNote && activeUsedCopilotRef.current) {
+          const used = activeUsedCopilotRef.current;
+          activeUsedCopilotRef.current = null;
+          agentApi
+            .trackCopilotProposalEvent(currentWorkspace.id, activeConv.id, used.insightId, {
+              eventType: 'SENT',
+              edited: used.edited,
+              sentMessageId: savedMsg.id,
+            })
+            .catch(() => {});
+        }
       }
 
       await Promise.all([
@@ -775,17 +1206,146 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     markConversationRead(convId, latestTs);
   };
 
-  const handleUpdateConvStatus = async (
-    status: 'ACTIVE' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED'
-  ) => {
+  const handleToggleAiPause = async (paused: boolean) => {
     if (!currentWorkspace || !activeConv || collabBusy) return;
     setCollabBusy(true);
     setFeedback(null);
     try {
-      await agentApi.updateConversationStatus(currentWorkspace.id, activeConv.id, status);
+      await agentApi.toggleConversationAiPause(currentWorkspace.id, activeConv.id, paused);
       await Promise.all([
         fetchConversations(activeConv.id, true),
         loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({
+        type: 'success',
+        text: paused
+          ? "Assistant mis en pause sur cette conversation : vous avez la main."
+          : "Assistant réactivé sur cette conversation.",
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || "Impossible de modifier l'état de l'assistant.",
+      });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleTakeOverConversation = async () => {
+    if (!currentWorkspace || !activeConv || collabBusy) return;
+    setCollabBusy(true);
+    setFeedback(null);
+    try {
+      await agentApi.takeOverConversation(currentWorkspace.id, activeConv.id);
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({
+        type: 'success',
+        text: "Vous avez pris la main sur cette conversation. L'IA est suspendue.",
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || "Impossible de prendre la main sur cette conversation.",
+      });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleAcceptHandoffProposal = async () => {
+    if (!currentWorkspace || !activeConv || collabBusy) return;
+    setCollabBusy(true);
+    setFeedback(null);
+    try {
+      await agentApi.acceptHandoffProposal(currentWorkspace.id, activeConv.id);
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({
+        type: 'success',
+        text: "Reprise confirmée : la conversation vous est désormais attribuée.",
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || "Impossible d'accepter cette proposition de reprise.",
+      });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleDeclineHandoffProposal = async () => {
+    if (!currentWorkspace || !activeConv || collabBusy) return;
+    setCollabBusy(true);
+    setFeedback(null);
+    try {
+      const res = await agentApi.declineHandoffProposal(currentWorkspace.id, activeConv.id);
+      await Promise.all([
+        fetchConversations(undefined, true),
+        loadActiveConversationThread(activeConv.id, true).catch(() => {}),
+      ]);
+      const nextCand = res?.nextProposal?.proposedAgentName;
+      setFeedback({
+        type: 'success',
+        text: nextCand
+          ? `Proposition déclinée. Relais proposé à ${nextCand}.`
+          : "Proposition déclinée. Conversation replacée en file d'attente.",
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || "Impossible de décliner cette proposition.",
+      });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleProposeConversationHandoff = async () => {
+    if (!currentWorkspace || !activeConv || collabBusy) return;
+    setCollabBusy(true);
+    setFeedback(null);
+    try {
+      const res = await agentApi.proposeConversationHandoff(currentWorkspace.id, activeConv.id);
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({
+        type: 'success',
+        text: res?.proposedAgentName
+          ? `Relais proposé au conseiller pressenti : ${res.proposedAgentName}.`
+          : "Aucun conseiller disponible actuellement — dossier maintenu en file d'attente.",
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        text: err?.message || "Impossible de relancer l'affectation.",
+      });
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleUpdateConvStatus = async (
+    status: 'ACTIVE' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED',
+    targetConvId?: string
+  ) => {
+    const convId = targetConvId || activeConv?.id;
+    if (!currentWorkspace || !convId || collabBusy) return;
+    setCollabBusy(true);
+    setFeedback(null);
+    try {
+      await agentApi.updateConversationStatus(currentWorkspace.id, convId, status);
+      await Promise.all([
+        fetchConversations(convId, true),
+        loadActiveConversationThread(convId, true),
       ]);
       setFeedback({
         type: 'success',
@@ -819,6 +1379,7 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
         fetchConversations(activeConv.id, true),
         loadActiveConversationThread(activeConv.id, true),
       ]);
+      fetchTeamMembers();
       setFeedback({ type: 'success', text: 'Attribution mise à jour.' });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Échec de la réattribution.' });
@@ -826,6 +1387,50 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
       setCollabBusy(false);
     }
   };
+
+  const handlePulseDragAssign = useCallback(
+    async (
+      conversationId: string,
+      newAgentId: string | null
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!currentWorkspace || previewConversations) {
+        return { ok: false, error: 'Action indisponible dans ce contexte.' };
+      }
+      if (!isSupervisor) {
+        return {
+          ok: false,
+          error: 'Seul un responsable autorisé peut réattribuer une conversation.',
+        };
+      }
+      try {
+        await agentApi.reassignConversation(currentWorkspace.id, conversationId, {
+          newAgentId,
+          reason: 'PULSE_DRAG_ASSIGN',
+        });
+        await Promise.all([
+          fetchConversations(conversationId, true),
+          activeConvIdRef.current === conversationId
+            ? loadActiveConversationThread(conversationId, true)
+            : Promise.resolve(),
+        ]);
+        fetchTeamMembers();
+        return { ok: true };
+      } catch (err: any) {
+        return {
+          ok: false,
+          error: err?.message || "Impossible de mettre à jour l'attribution.",
+        };
+      }
+    },
+    [
+      currentWorkspace,
+      previewConversations,
+      isSupervisor,
+      fetchConversations,
+      loadActiveConversationThread,
+      fetchTeamMembers,
+    ]
+  );
 
   const handleShareSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -885,28 +1490,156 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     }
   };
 
+  const detectEmailFromActiveThread = () => {
+    if (activeConv?.customerEmail) return activeConv.customerEmail;
+    const msgs = activeThreadMessages || activeConvDetails?.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i]?.senderType !== 'CUSTOMER') continue;
+      const m = String(msgs[i]?.content || '').match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+      if (m) return m[0];
+    }
+    return '';
+  };
+
+  const handleOpenLinkTicketModal = () => {
+    setTicketCustomerEmail(detectEmailFromActiveThread());
+    setIsLinkTicketModalOpen(true);
+  };
+
   const handleLinkTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentWorkspace || !activeConv || !ticketTitle.trim() || creatingTicket) return;
     setCreatingTicket(true);
     setFeedback(null);
     try {
+      const cleanEmail = ticketCustomerEmail.trim();
       await agentApi.linkConversationTicket(currentWorkspace.id, activeConv.id, {
         title: ticketTitle.trim(),
         priority: ticketPriority,
         category: activeConv.category || 'Général',
+        customerEmail: cleanEmail || undefined,
       });
       setIsLinkTicketModalOpen(false);
       setTicketTitle('');
+      setTicketCustomerEmail('');
       await Promise.all([
         fetchConversations(activeConv.id, true),
         loadActiveConversationThread(activeConv.id, true),
       ]);
-      setFeedback({ type: 'success', text: 'Ticket créé et relié à la conversation.' });
+      setFeedback({
+        type: 'success',
+        text: cleanEmail
+          ? `Ticket créé, affiché dans le chat et envoyé par e-mail à ${cleanEmail}.`
+          : 'Ticket créé et affiché dans le chat client (aucun e-mail client renseigné).',
+      });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Échec de création du ticket.' });
     } finally {
       setCreatingTicket(false);
+    }
+  };
+
+  const handleQuickUpdateLinkedTicket = async (payload: {
+    ticketId: string;
+    status?: 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED';
+    handlingMode?: 'REMOTE' | 'IN_AGENCY' | 'HYBRID';
+    resolutionSummary?: string;
+    customerEmail?: string;
+  }) => {
+    if (!currentWorkspace || !activeConv) return;
+    setFeedback(null);
+    try {
+      await agentApi.updateTicket(currentWorkspace.id, payload.ticketId, {
+        status: payload.status,
+        handlingMode: payload.handlingMode,
+        resolutionSummary: payload.resolutionSummary,
+        customerEmail: payload.customerEmail,
+      });
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({
+        type: 'success',
+        text:
+          payload.status === 'RESOLVED'
+            ? 'Ticket marqué comme résolu — le client peut confirmer ou contester directement dans le chat.'
+            : payload.status === 'CLOSED'
+            ? 'Ticket clôturé définitivement.'
+            : 'Fiche ticket mise à jour.',
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Impossible de mettre à jour ce ticket.' });
+    }
+  };
+
+  const handleResendLinkedTicketEmail = async (payload: { ticketId: string; customerEmail: string }) => {
+    if (!currentWorkspace || !activeConv) return;
+    setFeedback(null);
+    try {
+      await agentApi.resendTicketEmail(currentWorkspace.id, payload.ticketId, {
+        customerEmail: payload.customerEmail,
+      });
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+      ]);
+      setFeedback({
+        type: 'success',
+        text: `Fiche dossier et QR code envoyés par e-mail à ${payload.customerEmail}.`,
+      });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || "Impossible d'envoyer l'e-mail client." });
+    }
+  };
+
+  const handleCreateProposedTicket = async (payload: {
+    title: string;
+    description: string;
+    category: string;
+    priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+    handlingMode: 'REMOTE' | 'IN_AGENCY' | 'HYBRID';
+  }) => {
+    if (!currentWorkspace || !activeConv) return;
+    setFeedback(null);
+    try {
+      await agentApi.linkConversationTicket(currentWorkspace.id, activeConv.id, {
+        title: payload.title,
+        description: payload.description,
+        category: payload.category,
+        priority: payload.priority,
+        handlingMode: payload.handlingMode,
+        sourceOrigin: 'AI_PROPOSED',
+      });
+      await Promise.all([
+        fetchConversations(activeConv.id, true),
+        loadActiveConversationThread(activeConv.id, true),
+        loadConversationCopilot(activeConv.id, true),
+      ]);
+      setFeedback({ type: 'success', text: 'Ticket validé, créé et relié à la conversation.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Échec de création du ticket.' });
+      throw err;
+    }
+  };
+
+  const handleAttachMessageToTicket = async (payload: {
+    ticketId: string;
+    messageId: string;
+    isPublic?: boolean;
+  }) => {
+    if (!currentWorkspace || !activeConv) return;
+    setFeedback(null);
+    try {
+      await agentApi.attachMessageToTicket(currentWorkspace.id, payload.ticketId, {
+        messageId: payload.messageId,
+        isPublic: payload.isPublic !== false,
+      });
+      await loadConversationCopilot(activeConv.id, true);
+      setFeedback({ type: 'success', text: 'Précision client rattachée au dossier existant.' });
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err?.message || 'Échec du rattachement au dossier.' });
+      throw err;
     }
   };
 
@@ -990,172 +1723,295 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
     return ['ALL', ...cats];
   }, [cannedResponsesList]);
 
+  const openConversationsCount = useMemo(
+    () => conversations.filter((c) => c.status !== 'RESOLVED' && c.status !== 'CLOSED').length,
+    [conversations]
+  );
+
+  const unassignedConversationsCount = useMemo(
+    () =>
+      conversations.filter(
+        (c) => !c.assignedAgentId && c.status !== 'RESOLVED' && c.status !== 'CLOSED'
+      ).length,
+    [conversations]
+  );
+
+  const sharedThreadProps = {
+    conversation: activeConvWithThread,
+    loadingDetails: loadingThread,
+    loadingOlderMessages,
+    onLoadOlderMessages: handleLoadOlderMessages,
+    onBackMobile: () => setIsMobileViewingThread(false),
+    onOpenPulseForConv: () => {
+      switchViewMode('pulse');
+    },
+    showContextDrawer: isContextDrawerOpen,
+    onToggleContextDrawer: () => {
+      if (isContextDrawerOpen && contextDrawerTab === 'dossier') {
+        setIsContextDrawerOpen(false);
+      } else {
+        setContextDrawerTab('dossier');
+        setIsContextDrawerOpen(true);
+      }
+    },
+    onOpenCopilotPanel: () => {
+      if (isContextDrawerOpen && contextDrawerTab === 'copilot') {
+        setIsContextDrawerOpen(false);
+      } else {
+        setContextDrawerTab('copilot');
+        setIsContextDrawerOpen(true);
+      }
+    },
+    copilotActive: contextDrawerTab === 'copilot',
+    hasCopilotSignal: Boolean(copilotState?.latestInsight?.proposal?.available),
+    onUpdateStatus: handleUpdateConvStatus,
+    onMarkUnread: () => activeConvId && markConversationUnread(activeConvId),
+    onSendMessage: handleSendUnifiedMessage,
+    sendingMessage,
+    customerTyping:
+      activeConvId && typingByConv[activeConvId]?.isTyping
+        ? typingByConv[activeConvId]
+        : { isTyping: false },
+    onTypingChange: (typing: boolean) => {
+      if (activeConvId) emitAgentTyping(activeConvId, typing);
+    },
+    onOpenCannedModal: () => setIsCannedResponsesModalOpen(true),
+    injectedCannedSnippet,
+    sendFeedback: feedback,
+    onDismissFeedback: () => setFeedback(null),
+    isEmptyWorkspace:
+      !loading &&
+      conversations.length === 0 &&
+      !searchTerm.trim() &&
+      filterStatus === 'ALL',
+    workspaceSlug: currentWorkspace?.slug,
+    workspaceName: currentWorkspace?.name,
+    canConfigure: isSupervisor,
+    workspaceAutonomyMode,
+    onToggleAiPause: handleToggleAiPause,
+    aiPauseBusy: collabBusy,
+    onTakeOverConversation: handleTakeOverConversation,
+    onAcceptHandoffProposal: handleAcceptHandoffProposal,
+    onDeclineHandoffProposal: handleDeclineHandoffProposal,
+    onProposeConversationHandoff: handleProposeConversationHandoff,
+    supervisionBusy: collabBusy,
+  };
+
+  const sharedContextProps = {
+    conversation: activeConvWithThread,
+    details: activeConvDetails,
+    isOpen: isContextDrawerOpen,
+    onClose: () => setIsContextDrawerOpen(false),
+    isSupervisor,
+    currentUserId: user?.id,
+    teamMembers,
+    reassignTargetId,
+    onReassignTargetChange: setReassignTargetId,
+    reassignReason,
+    onReassignReasonChange: setReassignReason,
+    reassigning: collabBusy,
+    onReassignSubmit: handleReassignSubmit,
+    shareTargetId,
+    onShareTargetChange: setShareTargetId,
+    shareAccessLevel,
+    onShareAccessLevelChange: setShareAccessLevel,
+    sharingConv: collabBusy,
+    onShareSubmit: handleShareSubmit,
+    onRevokeShare: handleRevokeShare,
+    showAssistanceForm,
+    onToggleAssistanceForm: setShowAssistanceForm,
+    assistanceNote,
+    onAssistanceNoteChange: setAssistanceNote,
+    requestingAssistance: collabBusy,
+    onRequestAssistanceSubmit: handleRequestAssistance,
+    onOpenLinkTicketModal: handleOpenLinkTicketModal,
+    activeTab: contextDrawerTab,
+    onTabChange: setContextDrawerTab,
+    copilotState,
+    copilotLoading,
+    copilotAnalyzing,
+    copilotReformulating,
+    copilotError,
+    onRefreshCopilot: handleRefreshCopilot,
+    onInsertCopilotText: handleInsertCopilotText,
+    onReformulateCopilot: handleReformulateCopilot,
+    onCopilotProposalEdited: handleCopilotProposalEdited,
+    onCreateProposedTicket: handleCreateProposedTicket,
+    onAttachMessageToTicket: handleAttachMessageToTicket,
+    onQuickUpdateLinkedTicket: handleQuickUpdateLinkedTicket,
+    onResendLinkedTicketEmail: handleResendLinkedTicketEmail,
+  };
+
+  // Synchronise les compteurs avec la Topbar unique (supprime la double navbar sur Conversations & Pulse)
+  useEffect(() => {
+    if (previewConversations || typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent('zalisk:conversations-stats', {
+        detail: {
+          openCount: openConversationsCount,
+          unassignedCount: unassignedConversationsCount,
+          unreadCount: totalUnreadCount,
+        },
+      })
+    );
+  }, [previewConversations, openConversationsCount, unassignedConversationsCount, totalUnreadCount]);
+
+  useEffect(() => {
+    if (previewConversations || typeof window === 'undefined') return;
+    const onRefreshRequested = () => {
+      handleFullSync();
+      fetchTeamMembers();
+    };
+    window.addEventListener('zalisk:conversations-refresh', onRefreshRequested);
+    return () => {
+      window.removeEventListener('zalisk:conversations-refresh', onRefreshRequested);
+    };
+  }, [previewConversations, handleFullSync, fetchTeamMembers]);
+
+  const currentUserDisplayName = useMemo(() => {
+    if (user?.firstName) return `${user.firstName} ${user.lastName || ''}`.trim();
+    return user?.name || user?.email?.split('@')[0] || 'Conseiller';
+  }, [user]);
+
   return (
     <div className="flex-1 h-full w-full flex flex-col min-h-0 overflow-hidden bg-white">
-      {/* Barre de mode intégrée vitrée + switch spring Messagerie / Pulse */}
-      <div
-        className={`h-11 px-3 sm:px-4 bg-white/85 backdrop-blur-xl border-b border-[#0D1B3D]/8 items-center justify-between gap-2.5 shrink-0 ${
-          isMobileViewingThread && viewMode === 'classic' ? 'hidden md:flex' : 'flex'
-        }`}
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          {/* Switch unifié Messagerie / Pulse avec pilule spring */}
+      {/* En mode preview autonome (hors AppShell/Topbar) uniquement, on affiche le switch minimal */}
+      {previewConversations && (
+        <div className="h-10 px-4 bg-[#FBFBFA] border-b border-[#E5E5E0] flex items-center justify-between gap-3 shrink-0">
           <div
             role="tablist"
             aria-label="Mode d'affichage des conversations"
-            className="inline-flex items-center p-0.5 rounded-xl bg-[#EAE8E1]/90 border border-[#0D1B3D]/8 shadow-[inset_0_1px_2px_rgba(13,27,61,0.05)]"
+            className="inline-flex items-center p-0.5 rounded-md bg-[#F3F3EF] border border-[#E5E5E0]"
           >
             <button
               type="button"
               role="tab"
               aria-selected={viewMode === 'classic'}
-              onClick={() => setViewMode('classic')}
-              className={`relative px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors active:scale-[0.97] cursor-pointer ${
+              onClick={() => switchViewMode('classic')}
+              className={`px-3 h-7 rounded text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                 viewMode === 'classic'
-                  ? 'text-white'
-                  : 'text-slate-600 hover:text-[#0D1B3D]'
+                  ? 'bg-[#0D1B3D] text-white'
+                  : 'text-[#4B5563] hover:text-[#0D1B3D]'
               }`}
             >
-              {viewMode === 'classic' && (
-                <motion.span
-                  layoutId="zalisk-conv-mode-pill"
-                  transition={
-                    prefersReducedMotion
-                      ? { duration: 0.01 }
-                      : { type: 'spring', bounce: 0.06, duration: 0.32 }
-                  }
-                  className="absolute inset-0 rounded-lg bg-[#0D1B3D] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_2px_6px_-2px_rgba(13,27,61,0.4)]"
-                />
-              )}
-              <MessageSquare className="relative z-10 w-3.5 h-3.5" />
-              <span className="relative z-10">Messagerie</span>
-              {totalUnreadCount > 0 && (
-                <span
-                  className={`relative z-10 px-1.5 rounded-full text-[10px] font-bold tabular-nums ${
-                    viewMode === 'classic'
-                      ? 'bg-[#22C55E] text-white'
-                      : 'bg-[#22C55E]/15 text-emerald-700'
-                  }`}
-                >
-                  {totalUnreadCount}
-                </span>
-              )}
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Messagerie</span>
             </button>
-
             <button
               type="button"
               role="tab"
               aria-selected={viewMode === 'pulse'}
-              onClick={() => setViewMode('pulse')}
-              className={`relative px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors active:scale-[0.97] cursor-pointer ${
+              onClick={() => switchViewMode('pulse')}
+              className={`px-3 h-7 rounded text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                 viewMode === 'pulse'
-                  ? 'text-white'
-                  : 'text-slate-600 hover:text-[#0D1B3D]'
+                  ? 'bg-[#0D1B3D] text-white'
+                  : 'text-[#4B5563] hover:text-[#0D1B3D]'
               }`}
             >
-              {viewMode === 'pulse' && (
-                <motion.span
-                  layoutId="zalisk-conv-mode-pill"
-                  transition={
-                    prefersReducedMotion
-                      ? { duration: 0.01 }
-                      : { type: 'spring', bounce: 0.06, duration: 0.32 }
-                  }
-                  className="absolute inset-0 rounded-lg bg-[#0D1B3D] shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_2px_6px_-2px_rgba(13,27,61,0.4)]"
-                />
-              )}
-              <Layers className="relative z-10 w-3.5 h-3.5" />
-              <span className="relative z-10">Pulse</span>
+              <Layers className="w-3.5 h-3.5" />
+              <span>Pulse</span>
             </button>
           </div>
-
-          <span className="hidden sm:inline text-xs text-slate-500 tabular-nums">
-            {conversations.length} dossier{conversations.length > 1 ? 's' : ''}
-          </span>
         </div>
+      )}
 
-        {/* Statut temps réel SSE + Synchronisation */}
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1.5 text-slate-600">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                sseStatus === 'connected'
-                  ? 'bg-emerald-500 animate-pulse'
-                  : sseStatus === 'connecting'
-                  ? 'bg-amber-500'
-                  : 'bg-slate-400'
-              }`}
-            />
-            <span className="hidden sm:inline">
-              {sseStatus === 'connected'
-                ? 'Temps réel actif'
-                : sseStatus === 'connecting'
-                ? 'Connexion…'
-                : 'Hors ligne'}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => handleFullSync()}
-            title="Actualiser les conversations"
-            aria-label="Actualiser les conversations"
-            className="h-7 w-7 rounded-md border border-[#E5E4DF] bg-white text-slate-600 hover:text-[#0D1B3D] hover:bg-[#FAFAF8] flex items-center justify-center cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Corps plein écran continu : Messagerie 3 zones OU Pulse */}
+      {/* Corps plein écran continu (sans double navbar) : Messagerie 3 zones OU Pulse Spatial Adaptatif */}
       <div className="flex-1 min-h-0 w-full flex overflow-hidden relative bg-white">
         {viewMode === 'pulse' ? (
           <div className="w-full h-full relative">
             <PulseConstellationCanvas
+              pulseContext={pulseContext}
+              currentUserId={user?.id || null}
+              currentUserDisplayName={currentUserDisplayName}
+              myPresence={myPresence}
+              myAvailability={myAvailability}
+              onUpdateMyAvailability={handleUpdateMyAvailability}
+              availabilityBusy={availabilityBusy}
               conversations={conversations}
+              tickets={pulseTickets}
+              teamMembers={teamMembers}
               unreadCounts={unreadCountsMap}
               typingMap={typingBooleanMap}
               activeConversationId={activeConvId}
+              activeTicketId={selectedPulseTicketNode?.id || null}
               onSelectConversation={(cid) => {
+                setSelectedPulseTicketNode(null);
                 setActiveConvId(cid);
               }}
+              onSelectTicket={(ticketNode) => {
+                setIsPulseDrawerOpen(false);
+                setSelectedPulseTicketNode(ticketNode);
+              }}
               onOpenConversation={(cid) => {
+                setSelectedPulseTicketNode(null);
                 handleSelectConversation(cid);
                 setIsPulseDrawerOpen(true);
               }}
+              onOpenConversationCopilot={(cid) => {
+                setSelectedPulseTicketNode(null);
+                handleSelectConversation(cid);
+                setContextDrawerTab('copilot');
+                setIsContextDrawerOpen(true);
+                setIsPulseDrawerOpen(true);
+              }}
+              onAssignConversation={handlePulseDragAssign}
+              isSupervisor={isSupervisor}
               pulseEvent={pulseEvent}
               newNodeEvent={newNodeEvent}
+              ticketPulseEvent={ticketPulseEvent}
               searchTerm={searchTerm}
               onSearchTermChange={setSearchTerm}
               statusFilter={filterStatus}
               onStatusFilterChange={setFilterStatus}
-              isDrawerOpen={isPulseDrawerOpen}
+              convScope={convScope}
+              onConvScopeChange={setConvScope}
+              isDrawerOpen={isPulseDrawerOpen || Boolean(selectedPulseTicketNode)}
               onResetFilters={() => {
                 setSearchTerm('');
                 setFilterStatus('ALL');
               }}
             />
 
-            <PulseConversationDrawer
-              conversation={activeConvWithThread}
+            <PulseConversationSheet
               isOpen={isPulseDrawerOpen}
               onClose={() => setIsPulseDrawerOpen(false)}
-              onSendMessage={handleDrawerSendMessage}
-              sendingMessage={sendingMessage}
-              loadingThread={loadingThread}
-              feedback={feedback}
-              onDismissFeedback={() => setFeedback(null)}
-              cannedResponses={cannedResponsesList}
-              onOpenLinkTicketModal={() => setIsLinkTicketModalOpen(true)}
               onSwitchToClassic={(cid) => {
-                setActiveConvId(cid);
+                handleSelectConversation(cid);
                 setIsPulseDrawerOpen(false);
                 setIsMobileViewingThread(true);
-                setViewMode('classic');
+                switchViewMode('classic');
               }}
-              customerTyping={Boolean(activeConvId && typingByConv[activeConvId]?.isTyping)}
-              onTypingChange={(typing) => {
-                if (activeConvId) emitAgentTyping(activeConvId, typing);
+              threadProps={sharedThreadProps}
+              contextProps={sharedContextProps}
+            />
+
+            <PulseTicketSheet
+              isOpen={Boolean(selectedPulseTicketNode)}
+              ticketNode={selectedPulseTicketNode}
+              linkedConversationCustomerName={
+                selectedPulseTicketNode?.conversationId
+                  ? conversations.find((c) => c.id === selectedPulseTicketNode.conversationId)
+                      ?.customerName || null
+                  : null
+              }
+              linkedConversationStatus={
+                selectedPulseTicketNode?.conversationId
+                  ? conversations.find((c) => c.id === selectedPulseTicketNode.conversationId)
+                      ?.status || null
+                  : null
+              }
+              onClose={() => setSelectedPulseTicketNode(null)}
+              onFocusLinkedConversation={(cid) => {
+                setSelectedPulseTicketNode(null);
+                handleSelectConversation(cid);
+                setIsPulseDrawerOpen(true);
+              }}
+              onOpenLinkedConversationInClassic={(cid) => {
+                setSelectedPulseTicketNode(null);
+                handleSelectConversation(cid);
+                setIsPulseDrawerOpen(false);
+                setIsMobileViewingThread(true);
+                switchViewMode('classic');
               }}
             />
           </div>
@@ -1163,7 +2019,7 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
           <div className="flex w-full h-full min-h-0">
             {/* Zone A : Liste des conversations */}
             <div
-              className={`w-full md:w-[288px] lg:w-[310px] xl:w-[336px] 2xl:w-[360px] shrink-0 h-full min-h-0 ${
+              className={`w-full md:w-[288px] lg:w-[310px] xl:w-[330px] shrink-0 h-full min-h-0 ${
                 isMobileViewingThread ? 'hidden md:block' : 'block'
               }`}
             >
@@ -1194,66 +2050,8 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
                 isMobileViewingThread ? 'flex' : 'hidden md:flex'
               }`}
             >
-              <ConversationThreadPane
-                conversation={activeConvWithThread}
-                loadingDetails={loadingThread}
-                loadingOlderMessages={loadingOlderMessages}
-                onLoadOlderMessages={handleLoadOlderMessages}
-                onBackMobile={() => setIsMobileViewingThread(false)}
-                onOpenPulseForConv={() => {
-                  setViewMode('pulse');
-                  if (activeConvId) setIsPulseDrawerOpen(true);
-                }}
-                showContextDrawer={isContextDrawerOpen}
-                onToggleContextDrawer={() => setIsContextDrawerOpen((v) => !v)}
-                onUpdateStatus={handleUpdateConvStatus}
-                onMarkUnread={() => activeConvId && markConversationUnread(activeConvId)}
-                onSendMessage={handleSendUnifiedMessage}
-                sendingMessage={sendingMessage}
-                customerTyping={
-                  activeConvId && typingByConv[activeConvId]?.isTyping
-                    ? typingByConv[activeConvId]
-                    : { isTyping: false }
-                }
-                onTypingChange={(typing) => {
-                  if (activeConvId) emitAgentTyping(activeConvId, typing);
-                }}
-                onOpenCannedModal={() => setIsCannedResponsesModalOpen(true)}
-                injectedCannedSnippet={injectedCannedSnippet}
-                sendFeedback={feedback}
-                onDismissFeedback={() => setFeedback(null)}
-              />
-
-              {/* Zone C : Dossier contextuel client */}
-              <ConversationContextDrawer
-                conversation={activeConvWithThread}
-                details={activeConvDetails}
-                isOpen={isContextDrawerOpen}
-                onClose={() => setIsContextDrawerOpen(false)}
-                isSupervisor={isSupervisor}
-                currentUserId={user?.id}
-                teamMembers={teamMembers}
-                reassignTargetId={reassignTargetId}
-                onReassignTargetChange={setReassignTargetId}
-                reassignReason={reassignReason}
-                onReassignReasonChange={setReassignReason}
-                reassigning={collabBusy}
-                onReassignSubmit={handleReassignSubmit}
-                shareTargetId={shareTargetId}
-                onShareTargetChange={setShareTargetId}
-                shareAccessLevel={shareAccessLevel}
-                onShareAccessLevelChange={setShareAccessLevel}
-                sharingConv={collabBusy}
-                onShareSubmit={handleShareSubmit}
-                onRevokeShare={handleRevokeShare}
-                showAssistanceForm={showAssistanceForm}
-                onToggleAssistanceForm={setShowAssistanceForm}
-                assistanceNote={assistanceNote}
-                onAssistanceNoteChange={setAssistanceNote}
-                requestingAssistance={collabBusy}
-                onRequestAssistanceSubmit={handleRequestAssistance}
-                onOpenLinkTicketModal={() => setIsLinkTicketModalOpen(true)}
-              />
+              <ConversationThreadPane {...sharedThreadProps} />
+              <ConversationContextDrawer {...sharedContextProps} />
             </div>
           </div>
         )}
@@ -1306,6 +2104,24 @@ export function ConversationsView({ previewConversations }: ConversationsViewPro
                   <option value="HIGH">Élevée</option>
                   <option value="URGENT">Urgente</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-[#0D1B3D] block mb-1">
+                  E-mail du client (envoi du suivi &amp; QR code)
+                </label>
+                <input
+                  type="email"
+                  placeholder="client@exemple.com"
+                  value={ticketCustomerEmail}
+                  onChange={(e) => setTicketCustomerEmail(e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl border border-[#E5E4DF] text-xs text-[#0D1B3D] focus:border-[#0D1B3D] focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {ticketCustomerEmail.trim()
+                    ? 'Le client recevra la fiche dossier, le QR code et le lien de suivi par e-mail (en plus du chat).'
+                    : 'Sans adresse e-mail, le dossier apparaîtra uniquement dans la conversation en cours.'}
+                </p>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E5E4DF]">

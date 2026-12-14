@@ -14,7 +14,6 @@ import {
   ShieldCheck,
   ExternalLink,
   Info,
-  CheckCircle2,
   Calendar,
   AlertTriangle,
   Building2,
@@ -71,7 +70,7 @@ export function CompanyInfoBubbleModal({
           type="button"
           onClick={() => setIsOpen(true)}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/[0.05] hover:bg-black/[0.08] active:scale-95 text-[#1D1D1F] text-xs font-medium border border-black/[0.04] transition-all cursor-pointer"
-          title="Consulter les coordonnées et horaires officiels"
+          title="Consulter les coordonnées et horaires"
         >
           <Info className="w-3.5 h-3.5 text-[#86868B]" />
           <span>Coordonnées & Horaires</span>
@@ -84,7 +83,7 @@ export function CompanyInfoBubbleModal({
           <button
             type="button"
             onClick={() => setIsOpen(true)}
-            aria-label={`Ouvrir la fiche officielle de ${company.name}`}
+            aria-label={`Ouvrir la fiche de ${company.name}`}
             aria-expanded={isOpen}
             className="group relative w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-white/90 backdrop-blur-xl border border-black/[0.08] shadow-[0_4px_16px_rgba(0,0,0,0.08)] hover:shadow-xl active:scale-95 transition-all flex items-center justify-center cursor-pointer p-1 overflow-hidden"
           >
@@ -166,14 +165,9 @@ export function CompanyInfoBubbleModal({
                     >
                       {company.name}
                     </h3>
-                    {company.verified && (
-                      <span title="Entreprise certifiée Zalisk">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 fill-emerald-50 shrink-0" />
-                      </span>
-                    )}
                   </div>
                   <p className="text-xs text-[#86868B] font-medium truncate mt-0.5">
-                    {company.category || "Service Client & SAV Officiel"}
+                    {company.category || "Service Client"}
                   </p>
                 </div>
               </div>
@@ -231,7 +225,7 @@ export function CompanyInfoBubbleModal({
                     </div>
                     <div>
                       <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                        <span className="w-2 h-2 rounded-full bg-[#0D1B3D] shrink-0" />
                         <p className="font-semibold text-xs text-[#1D1D1F]">Réception & Dépôt des demandes</p>
                       </div>
                       <p className="text-[11px] text-[#86868B] mt-0.5 leading-relaxed">
@@ -319,11 +313,11 @@ export function CompanyInfoBubbleModal({
                 </div>
               </div>
 
-              {/* Verified Direct Channels */}
+              {/* Direct Channels */}
               {(whatsappUrl || company.supportPhone || company.supportEmail || company.website) && (
                 <div className="space-y-2">
                   <h4 className="text-[11px] font-semibold tracking-wide text-[#86868B] uppercase px-1">
-                    Canaux directs certifiés
+                    Canaux directs
                   </h4>
 
                   <div
@@ -341,11 +335,11 @@ export function CompanyInfoBubbleModal({
                         className="flex items-center justify-between p-3.5 hover:bg-black/[0.02] active:bg-black/[0.04] transition-colors group cursor-pointer"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 rounded-xl bg-black/[0.04] text-[#0D1B3D] flex items-center justify-center shrink-0">
                             <MessageSquare className="w-4 h-4 fill-current" />
                           </div>
                           <div className="min-w-0">
-                            <p className="font-semibold text-xs text-[#1D1D1F]">WhatsApp Officiel</p>
+                            <p className="font-semibold text-xs text-[#1D1D1F]">WhatsApp</p>
                             <p className="text-[11px] font-mono text-[#86868B] truncate">
                               {company.supportWhatsApp}
                             </p>
@@ -389,7 +383,7 @@ export function CompanyInfoBubbleModal({
                             <Mail className="w-4 h-4" />
                           </div>
                           <div className="min-w-0">
-                            <p className="font-semibold text-xs text-[#1D1D1F]">Email Officiel</p>
+                            <p className="font-semibold text-xs text-[#1D1D1F]">E-mail</p>
                             <p className="text-[11px] font-mono text-[#86868B] truncate">
                               {company.supportEmail}
                             </p>
@@ -430,14 +424,10 @@ export function CompanyInfoBubbleModal({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between px-1">
                     <div className="flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
                       <h4 className="text-xs font-bold tracking-wide text-[#1D1D1F] uppercase">
                         Nos établissements & Boutiques ({company.establishments.length})
                       </h4>
                     </div>
-                    <span className="text-[11px] text-emerald-800 font-semibold bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 rounded-full">
-                      Accueil au public
-                    </span>
                   </div>
 
                   {/* Responsive Masonry Layout */}
@@ -525,7 +515,7 @@ export function CompanyInfoBubbleModal({
                                   href={`tel:${est.phone}`}
                                   className="text-[11px] font-mono text-slate-600 hover:text-slate-950 transition-colors flex items-center gap-1 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] rounded"
                                 >
-                                  <Phone className="w-3 h-3 text-emerald-600" />
+                                  <Phone className="w-3 h-3 text-slate-500" />
                                   <span>{est.phone}</span>
                                 </a>
                               )}
@@ -568,7 +558,7 @@ export function CompanyInfoBubbleModal({
                               <button
                                 type="button"
                                 onClick={handleOpen}
-                                className="w-full pt-2 border-t border-black/[0.04] flex items-center justify-between text-xs text-[#0D1B3D] font-semibold hover:text-emerald-700 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] rounded"
+                                className="w-full pt-2 border-t border-black/[0.04] flex items-center justify-between text-xs text-[#0D1B3D] font-semibold hover:text-slate-600 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] rounded"
                               >
                                 <span>Consulter la fiche complète</span>
                                 <span className="group-hover/card:translate-x-0.5 transition-transform">→</span>
@@ -602,7 +592,7 @@ export function CompanyInfoBubbleModal({
                       <MapPin className="w-4 h-4" />
                     </div>
                     <div>
-                      <p className="font-semibold text-xs text-[#1D1D1F]">Adresse officielle</p>
+                      <p className="font-semibold text-xs text-[#1D1D1F]">Adresse</p>
                       <p className="text-[11px] text-[#86868B] mt-0.5 leading-relaxed">
                         {[company.address, company.city, company.country || "Congo"]
                           .filter(Boolean)
@@ -638,10 +628,9 @@ export function CompanyInfoBubbleModal({
                   <ShieldCheck className="w-4 h-4" />
                 </div>
                 <div className="space-y-0.5">
-                  <p className="font-semibold text-xs text-[#1D1D1F]">Service vérifié par Zalisk</p>
+                  <p className="font-semibold text-xs text-[#1D1D1F]">Confidentialité des échanges</p>
                   <p className="text-[11px] text-slate-600">
-                    Les échanges sur cette interface sont directement transmis au service après-vente
-                    officiel de {company.name}.
+                    Les échanges sur cette interface sont directement transmis au service client de {company.name}.
                   </p>
                 </div>
               </div>
@@ -649,7 +638,7 @@ export function CompanyInfoBubbleModal({
 
             {/* Sheet Footer */}
             <div className="p-4 px-5 border-t border-black/[0.06] bg-white/90 backdrop-blur-xl flex items-center justify-between">
-              <span className="text-[11px] text-slate-600 font-medium">Fiche certifiée Zalisk</span>
+              <span className="text-[11px] text-slate-500 font-medium">Zalisk</span>
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}

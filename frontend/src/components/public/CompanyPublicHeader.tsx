@@ -5,7 +5,6 @@ import Link from "next/link";
 import {
   ArrowLeft,
   Building2,
-  CheckCircle2,
   PanelRightClose,
   PanelRightOpen,
 } from "lucide-react";
@@ -46,42 +45,41 @@ export const CompanyPublicHeader: React.FC<CompanyPublicHeaderProps> = ({
 
   return (
     <header
-      className="sticky top-0 z-30 bg-white/90 backdrop-blur-xl border-b border-black/[0.06] px-3 sm:px-6 py-2.5 sm:py-3 shrink-0 shadow-sm transition-colors"
+      className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#E5E4DF] px-3 sm:px-6 flex items-center shrink-0 transition-colors"
       style={{
         paddingLeft: isPreview ? "0.75rem" : "max(0.75rem, env(safe-area-inset-left, 0px))",
         paddingRight: isPreview ? "0.75rem" : "max(0.75rem, env(safe-area-inset-right, 0px))",
       }}
     >
-      <div className={`w-full ${isPreview ? "" : "max-w-7xl mx-auto"} flex items-center justify-between gap-2 sm:gap-3`}>
+      <div className={`w-full ${isPreview ? "" : "max-w-[1360px] mx-auto"} flex items-center justify-between gap-2 sm:gap-3`}>
         {/* Gauche : Retour annuaire + Identité entreprise */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           {!isPreview ? (
             <Link
               href={backHref}
-              className="inline-flex items-center justify-center gap-1.5 p-2 sm:px-3 sm:py-1.5 rounded-full text-slate-700 hover:text-slate-950 bg-black/[0.04] hover:bg-black/[0.08] active:scale-95 transition-all shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
+              className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-slate-600 hover:text-[#0D1B3D] hover:bg-[#F5F4F0] border border-transparent hover:border-[#E5E4DF] transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
               title="Retour à l'annuaire des entreprises"
               aria-label="Retour à l'annuaire des entreprises"
             >
-              <ArrowLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-              <span className="text-xs font-semibold hidden md:inline">Annuaire</span>
+              <ArrowLeft className="w-4 h-4" />
+              <span className="text-xs font-medium hidden md:inline">Annuaire</span>
             </Link>
           ) : (
             <div
-              className="inline-flex items-center justify-center p-1.5 rounded-full text-slate-400 bg-black/[0.03] shrink-0"
+              className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-400 bg-[#F5F4F0] shrink-0"
               title="Guichet SAV"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
             </div>
           )}
 
-          <div className="h-4 w-px bg-black/[0.08] hidden sm:block shrink-0" />
+          <div className="h-5 w-px bg-[#E5E4DF] hidden sm:block shrink-0" />
 
           {/* Logo / Monogramme */}
           <div
             className={`${
-              isPreview ? "w-8 h-8 text-xs" : "w-9 h-9 sm:w-10 sm:h-10 text-sm"
-            } rounded-2xl bg-white border shadow-sm flex items-center justify-center overflow-hidden shrink-0`}
-            style={{ borderColor: "var(--company-surface-border, rgba(0,0,0,0.08))" }}
+              isPreview ? "w-8 h-8 text-xs" : "w-9 h-9 text-sm"
+            } rounded-xl bg-white border border-[#E5E4DF] shadow-[0_1px_2px_rgba(13,27,61,0.05)] flex items-center justify-center overflow-hidden shrink-0`}
           >
             {logoUrl ? (
               <img
@@ -93,8 +91,8 @@ export const CompanyPublicHeader: React.FC<CompanyPublicHeaderProps> = ({
               <div
                 className="w-full h-full flex items-center justify-center font-bold"
                 style={{
-                  backgroundColor: "var(--company-primary)",
-                  color: "var(--company-contrast)",
+                  backgroundColor: "var(--company-primary, #0D1B3D)",
+                  color: "var(--company-contrast, #FFFFFF)",
                 }}
               >
                 {initial}
@@ -107,46 +105,36 @@ export const CompanyPublicHeader: React.FC<CompanyPublicHeaderProps> = ({
             <div className="flex items-center gap-1.5 sm:gap-2">
               <h1
                 className={`${
-                  isPreview ? "text-xs font-bold" : "text-sm sm:text-base font-bold"
-                } tracking-tight text-[#1D1D1F] truncate ${
-                  isPreview ? "max-w-[130px] sm:max-w-[170px]" : "max-w-[140px] sm:max-w-none"
+                  isPreview ? "text-xs font-semibold" : "text-[14px] sm:text-[15px] font-semibold"
+                } tracking-[-0.015em] text-[#0D1B3D] truncate ${
+                  isPreview ? "max-w-[130px] sm:max-w-[170px]" : "max-w-[160px] sm:max-w-none"
                 }`}
                 title={displayName}
               >
                 {displayName}
               </h1>
-
-              {verified && (
-                <span
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200/80 shrink-0"
-                  title="Service client certifié Zalisk"
-                >
-                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  <span className={isPreview ? "hidden" : "hidden sm:inline"}>Certifié</span>
-                </span>
-              )}
             </div>
 
             {statusBadge ? (
-              <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] text-slate-600 truncate mt-0.5">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
                 <span className="inline-flex items-center gap-1.5 truncate">
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${statusBadge.dotColor}`} />
-                  <span className={`font-semibold ${statusBadge.textColor}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusBadge.dotColor}`} />
+                  <span className={`font-medium ${statusBadge.textColor}`}>
                     {statusBadge.label}
                   </span>
                 </span>
                 {!isPreview && humanAvailabilityText && (
                   <>
-                    <span className="hidden md:inline text-black/20">•</span>
-                    <span className="hidden md:inline truncate text-slate-600" title={humanAvailabilityText}>
+                    <span className="hidden md:inline text-slate-300">·</span>
+                    <span className="hidden md:inline truncate text-slate-500" title={humanAvailabilityText}>
                       {humanAvailabilityText}
                     </span>
                   </>
                 )}
               </div>
             ) : (
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-600 truncate mt-0.5">
-                <span className="truncate">{category || "Guichet SAV"}</span>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500 truncate">
+                <span className="truncate">{category || "Service Client"}</span>
               </div>
             )}
           </div>
@@ -160,26 +148,23 @@ export const CompanyPublicHeader: React.FC<CompanyPublicHeaderProps> = ({
                 <button
                   type="button"
                   onClick={onToggleContextPanel}
-                  className="hidden lg:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-all active:scale-95 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
-                  style={{
-                    backgroundColor: showContextPanel
-                      ? "var(--company-secondary, rgba(0,0,0,0.04))"
-                      : "rgba(0,0,0,0.04)",
-                    borderColor: "var(--company-surface-border, rgba(0,0,0,0.08))",
-                    color: showContextPanel ? "var(--company-text, #1D1D1F)" : "#1D1D1F",
-                  }}
-                  title={showContextPanel ? "Masquer les informations" : "Afficher les informations"}
+                  className={`hidden lg:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] ${
+                    showContextPanel
+                      ? "bg-[#F5F4F0] border-[#D8D6CE] text-[#0D1B3D]"
+                      : "bg-white border-[#E5E4DF] text-slate-600 hover:bg-[#FAFAF8] hover:text-[#0D1B3D]"
+                  }`}
+                  title={showContextPanel ? "Masquer la fiche entreprise" : "Afficher la fiche entreprise"}
                   aria-expanded={showContextPanel}
                 >
                   {showContextPanel ? (
                     <>
-                      <PanelRightClose className="w-3.5 h-3.5 text-slate-600" />
-                      <span>Masquer détails</span>
+                      <PanelRightClose className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Masquer la fiche</span>
                     </>
                   ) : (
                     <>
-                      <PanelRightOpen className="w-3.5 h-3.5 text-slate-600" />
-                      <span>Détails & Contacts</span>
+                      <PanelRightOpen className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Infos &amp; Agences</span>
                     </>
                   )}
                 </button>
@@ -189,30 +174,18 @@ export const CompanyPublicHeader: React.FC<CompanyPublicHeaderProps> = ({
                 <button
                   type="button"
                   onClick={onOpenDrawer}
-                  className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition-all active:scale-95 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
-                  style={{
-                    backgroundColor: "var(--company-secondary, rgba(0,0,0,0.04))",
-                    borderColor: "var(--company-surface-border, rgba(0,0,0,0.08))",
-                    color: "var(--company-text, #1D1D1F)",
-                  }}
-                  aria-label="Ouvrir les informations, horaires et contacts"
+                  className="lg:hidden inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#FAFAF8] text-xs font-medium text-[#0D1B3D] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D]"
+                  aria-label="Ouvrir les informations, horaires et agences"
                 >
-                  <Building2 className="w-3.5 h-3.5 text-slate-600" />
-                  <span className="hidden sm:inline">Horaires & Contacts</span>
+                  <Building2 className="w-3.5 h-3.5 text-slate-500" />
+                  <span className="hidden sm:inline">Infos &amp; Agences</span>
                   <span className="sm:hidden">Infos</span>
                 </button>
               )}
             </>
           ) : (
-            <div
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-medium"
-              style={{
-                backgroundColor: "var(--company-secondary, rgba(0,0,0,0.04))",
-                borderColor: "var(--company-surface-border, rgba(0,0,0,0.06))",
-                color: "var(--company-text, #1D1D1F)",
-              }}
-            >
-              <Building2 className="w-3 h-3 text-slate-600" />
+            <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E5E4DF] bg-[#FAFAF8] text-[11px] font-medium text-slate-600">
+              <Building2 className="w-3 h-3 text-slate-500" />
               <span>Infos SAV</span>
             </div>
           )}

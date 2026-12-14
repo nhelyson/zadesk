@@ -5,11 +5,15 @@ import cookieParser from "cookie-parser";
 import apiRouter from "./routes/index.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { env } from "./config/env.js";
+import { jsonSafeReplacer } from "./utils/jsonSafe.js";
 
 const app = express();
 
 // Trust proxy for reverse proxy (Nginx)
 app.set("trust proxy", 1);
+
+// Preserve precision when serializing Prisma BigInt values (e.g. lastAuditSeq, seq)
+app.set("json replacer", jsonSafeReplacer);
 
 // Security headers
 app.use(

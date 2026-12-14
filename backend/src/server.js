@@ -4,6 +4,7 @@ import { env } from "./config/env.js";
 import { prisma } from "./lib/prisma.js";
 import { logger } from "./utils/logger.js";
 import { queueManager } from "./queues/queueManager.js";
+import { closeMongoRag } from "./config/mongoRag.js";
 
 // Eagerly bootstrap the financial security gateway at the composition root
 bootstrapSecurityGateway();
@@ -50,8 +51,9 @@ async function gracefulShutdown(signal) {
     logger.info("Serveur HTTP fermé.");
     try {
       await queueManager.closeAll();
+      await closeMongoRag();
       await prisma.$disconnect();
-      logger.info("Connexion Prisma et files BullMQ fermées.");
+      logger.info("Connexion Prisma, MongoDB RAG et files BullMQ fermées.");
       process.exit(0);
     } catch (err) {
       logger.error("Erreur lors de la déconnexion:", err);

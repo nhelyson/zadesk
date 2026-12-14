@@ -14,7 +14,7 @@ export function PublicFooter() {
               <Logo isDark size="md" />
             </Link>
             <p className="text-slate-400 text-xs sm:text-sm max-w-sm leading-relaxed">
-              Zalisk est le portail centralisé des services après-vente au Congo. Trouvez en un clic les canaux officiels et vérifiés (WhatsApp, téléphone, email) pour contacter le SAV des entreprises.
+              Zalisk est le portail centralisé des services après-vente au Congo. Trouvez en un clic les canaux directs (WhatsApp, téléphone, email) pour contacter le SAV des entreprises.
             </p>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs">
               <span>🇨🇬 Développé pour la République du Congo</span>
@@ -28,27 +28,27 @@ export function PublicFooter() {
             </h4>
             <ul className="space-y-2.5 text-xs sm:text-sm">
               <li>
-                <Link href="/entreprises" className="hover:text-emerald-400 transition-colors">
+                <Link href="/entreprises" className="hover:text-white transition-colors">
                   Annuaire des entreprises
                 </Link>
               </li>
               <li>
-                <Link href="/comment-ca-marche" className="hover:text-emerald-400 transition-colors">
+                <Link href="/comment-ca-marche" className="hover:text-white transition-colors">
                   Comment ça marche
                 </Link>
               </li>
               <li>
-                <Link href="/aide" className="hover:text-emerald-400 transition-colors">
+                <Link href="/aide" className="hover:text-white transition-colors">
                   Centre d&apos;aide & FAQ
                 </Link>
               </li>
               <li>
-                <Link href="/entreprises?category=Télécommunications" className="hover:text-emerald-400 transition-colors">
+                <Link href="/entreprises?category=Télécommunications" className="hover:text-white transition-colors">
                   SAV Télécoms
                 </Link>
               </li>
               <li>
-                <Link href="/entreprises?category=Banque%20%26%20Finance" className="hover:text-emerald-400 transition-colors">
+                <Link href="/entreprises?category=Banque%20%26%20Finance" className="hover:text-white transition-colors">
                   SAV Banques
                 </Link>
               </li>
@@ -65,7 +65,7 @@ export function PublicFooter() {
             </p>
             <Link
               href="/app"
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition-colors shadow-sm"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-[#0D1B3D] font-semibold text-xs transition-colors shadow-sm"
             >
               <Building2 className="w-3.5 h-3.5" />
               <span>Accéder à l&apos;Espace Entreprise</span>
@@ -77,11 +77,6 @@ export function PublicFooter() {
         <div className="pt-8 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <p>© {new Date().getFullYear()} Zalisk. Tous droits réservés.</p>
           <div className="flex items-center gap-4">
-            <span className="inline-flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Données publiques certifiées</span>
-            </span>
-            <span>•</span>
             <Link href="/aide" className="hover:underline">
               Confidentialité & Mentions
             </Link>

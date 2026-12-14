@@ -7,6 +7,7 @@ export const NOTIFICATION_JOB_TYPES = {
   CUSTOMER_REPLY_ALERT: "notification:customer_reply_alert",
   AGENT_MESSAGE_ALERT: "notification:agent_message_alert",
   CONVERSATION_COLLABORATION_ALERT: "notification:conversation_collaboration_alert",
+  TICKET_CUSTOMER_EMAIL: "notification:ticket_customer_email",
 };
 
 /**
@@ -149,6 +150,47 @@ export async function dispatchConversationCollaborationAlertJob({
       jobId: `conv-collab-${conversationId}-${String(eventType).toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`,
       attempts: 2,
       backoff: { type: "exponential", delay: 1500 },
+    }
+  );
+}
+
+/**
+ * Notify a ticket customer by email via Resend on key ticket lifecycle milestones.
+ * NEVER stores the secret tracking token in Redis/BullMQ — the worker resolves the token
+ * directly from PostgreSQL just before invoking Resend.
+ */
+export async function dispatchTicketCustomerEmailJob({
+  workspaceId,
+  ticketId,
+  eventType,
+  messagePreview = null,
+  resolutionSummary = null,
+  autoCloseAt = null,
+  dedupeSuffix = null,
+}) {
+  if (!workspaceId || !ticketId || !eventType) {
+    return { success: false };
+  }
+
+  const cleanType = String(eventType).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const suffix = dedupeSuffix ? String(dedupeSuffix).replace(/[^a-z0-9_-]/gi, "").slice(0, 48) : String(Date.now());
+
+  return queueManager.addJob(
+    QUEUE_NAMES.NOTIFICATIONS,
+    NOTIFICATION_JOB_TYPES.TICKET_CUSTOMER_EMAIL,
+    {
+      workspaceId,
+      ticketId,
+      eventType,
+      messagePreview: messagePreview ? String(messagePreview).slice(0, 320) : null,
+      resolutionSummary: resolutionSummary ? String(resolutionSummary).slice(0, 400) : null,
+      autoCloseAt: autoCloseAt ? new Date(autoCloseAt).toISOString() : null,
+      enqueuedAt: new Date().toISOString(),
+    },
+    {
+      jobId: `tkt-cust-email-${ticketId}-${cleanType}-${suffix}`,
+      attempts: 2,
+      backoff: { type: "exponential", delay: 2000 },
     }
   );
 }

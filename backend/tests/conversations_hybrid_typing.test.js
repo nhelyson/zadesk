@@ -272,7 +272,8 @@ describe("Conversations Hybrides — Typing Temps Réel, Pièces Jointes, Reply-
       .set("x-conversation-token", publicToken);
     assert.equal(publicPoll.status, 200);
     assert.equal(publicPoll.body.typing.isEnterpriseTyping, true);
-    assert.match(publicPoll.body.typing.typingAgentName, /Koffi/);
+    assert.equal(publicPoll.body.typing.typingAgentName, "Un conseiller");
+    assert.doesNotMatch(JSON.stringify(publicPoll.body), /Koffi/i);
 
     const targetMsg = publicPoll.body.messages[publicPoll.body.messages.length - 1];
 

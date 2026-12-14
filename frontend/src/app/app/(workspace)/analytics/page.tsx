@@ -70,15 +70,20 @@ export default function AnalyticsPage() {
   return (
     <div className="space-y-5">
       {/* Barre de contexte compacte */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-xs text-slate-500">
-          Période analysée : <strong className="text-[#0D1B3D]">{data?.period || 'Derniers 30 jours'}</strong>
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E4DF] pb-3">
+        <div className="flex items-baseline gap-2.5">
+          <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#0D1B3D] font-display">
+            Performance & volumes
+          </h2>
+          <span className="text-xs text-slate-500">
+            · {data?.period || 'Derniers 30 jours'}
+          </span>
+        </div>
 
         <button
           onClick={handleRefresh}
           disabled={refreshing || loading}
-          className="px-3 h-8 rounded-lg bg-white hover:bg-[#F4F3EF] text-[#0D1B3D] text-xs font-medium border border-[#E5E4DF] transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+          className="px-2.5 h-8 rounded-md bg-white hover:bg-[#FAFAF8] text-[#0D1B3D] text-xs font-medium border border-[#E5E4DF] transition-colors flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 text-slate-400 ${refreshing ? 'animate-spin text-[#0D1B3D]' : ''}`} />
           <span>Actualiser</span>
@@ -107,120 +112,136 @@ export default function AnalyticsPage() {
           {
             label: 'Demandes reçues',
             value: loading ? '—' : totalRequests,
-            hint: 'Messages initiés sur le guichet public',
-            icon: <MessageSquare className="w-3.5 h-3.5" />,
+            hint: 'Guichet public',
           },
           {
             label: 'Dossiers & Tickets',
             value: loading ? '—' : ticketsCreated,
-            hint: 'Dossiers SAV pris en charge',
-            icon: <FolderKanban className="w-3.5 h-3.5" />,
+            hint: 'Pris en charge',
           },
           {
             label: 'Dossiers clôturés',
             value: loading ? '—' : ticketsResolved,
-            hint: 'Réclamations menées à résolution',
-            tone: 'emerald',
-            icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+            hint: 'Résolus',
           },
           {
             label: 'Taux de résolution',
             value: loading ? '—' : (resolutionRate !== null ? `${resolutionRate}%` : '—'),
-            hint: resolutionRate !== null ? 'Dossiers résolus / créés' : 'En attente de volume',
-            icon: <BarChart3 className="w-3.5 h-3.5" />,
+            hint: resolutionRate !== null ? 'Résolus / créés' : 'En attente de volume',
           },
         ]}
       />
 
       {/* Grille détaillée : Motifs et Performances équipe */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="p-5 sm:p-6 rounded-2xl zalisk-surface space-y-4">
-          <h3 className="text-[13px] font-bold tracking-[-0.015em] text-[#0D1B3D] border-b border-[#0D1B3D]/8 pb-3">
-            Répartition par motif SAV
-          </h3>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white border border-[#E5E4DF] rounded-lg overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[#E5E4DF] bg-[#FAFAF8]/60 flex items-center justify-between">
+            <h3 className="text-[13px] font-semibold text-[#0D1B3D]">
+              Répartition par motif SAV
+            </h3>
+            <span className="text-[11px] text-slate-400 tabular-nums">
+              {data?.topIssues?.length || 0} catégorie{(data?.topIssues?.length || 0) > 1 ? 's' : ''}
+            </span>
+          </div>
 
-          {loading ? (
-            <div className="space-y-3 py-4">
-              {[1, 2, 3].map((n) => (
-                <div key={n} className="h-6 bg-[#F4F3EF] rounded-lg animate-pulse" />
-              ))}
-            </div>
-          ) : (!data?.topIssues || data.topIssues.length === 0) ? (
-            <div className="py-8 text-center space-y-1.5">
-              <p className="text-xs text-slate-500">
-                Aucun motif répertorié sur les 30 derniers jours.
-              </p>
-              <p className="text-[11px] text-slate-400">
-                Les catégories se construiront automatiquement lors de la création de vos tickets.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3.5">
-              {data.topIssues.map((item, idx) => (
-                <div key={item.category || idx} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#0D1B3D] font-semibold">{item.category}</span>
-                    <span className="text-slate-500 font-medium tabular-nums">
-                      {item.count} dossier{item.count > 1 ? 's' : ''} ({item.percentage}%)
-                    </span>
+          <div className="p-4">
+            {loading ? (
+              <div className="space-y-3 py-2">
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="h-6 bg-[#F5F4F0] rounded animate-pulse" />
+                ))}
+              </div>
+            ) : (!data?.topIssues || data.topIssues.length === 0) ? (
+              <div className="py-8 text-center space-y-1">
+                <p className="text-xs text-slate-500">
+                  Aucun motif répertorié sur les 30 derniers jours.
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Les catégories se construiront automatiquement lors de la création de vos tickets.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {data.topIssues.map((item, idx) => (
+                  <div key={item.category || idx} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#0D1B3D] font-medium">{item.category}</span>
+                      <span className="text-slate-500 tabular-nums">
+                        {item.count} dossier{item.count > 1 ? 's' : ''} · {item.percentage}%
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-[#ECEBE6] overflow-hidden">
+                      <div
+                        className="h-full bg-[#0D1B3D] rounded-full"
+                        style={{ width: `${item.percentage}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="w-full h-1.5 rounded-full bg-[#F4F3EF] overflow-hidden">
-                    <div
-                      className="h-full bg-[#0D1B3D] rounded-full"
-                      style={{ width: `${item.percentage}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Performance réelle par collaborateur */}
-        <div className="p-5 sm:p-6 rounded-2xl zalisk-surface space-y-4">
-          <h3 className="text-[13px] font-bold tracking-[-0.015em] text-[#0D1B3D] border-b border-[#0D1B3D]/8 pb-3 flex items-center justify-between">
-            <span>Activité de l&apos;équipe SAV</span>
-            <Users className="w-3.5 h-3.5 text-slate-400" />
-          </h3>
+        <div className="bg-white border border-[#E5E4DF] rounded-lg overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[#E5E4DF] bg-[#FAFAF8]/60 flex items-center justify-between">
+            <h3 className="text-[13px] font-semibold text-[#0D1B3D]">
+              Activité de l&apos;équipe SAV
+            </h3>
+            <span className="text-[11px] text-slate-400 tabular-nums">
+              {data?.agentPerformance?.length || 0} actif{(data?.agentPerformance?.length || 0) > 1 ? 's' : ''}
+            </span>
+          </div>
 
           {loading ? (
-            <div className="space-y-3 py-4">
+            <div className="p-4 space-y-3">
               {[1, 2, 3].map((n) => (
-                <div key={n} className="h-8 bg-[#F4F3EF] rounded-lg animate-pulse" />
+                <div key={n} className="h-8 bg-[#F5F4F0] rounded animate-pulse" />
               ))}
             </div>
           ) : (!data?.agentPerformance || data.agentPerformance.length === 0) ? (
-            <div className="py-8 text-center space-y-2">
+            <div className="p-8 text-center space-y-2">
               <p className="text-xs text-slate-500">
                 Aucun membre d&apos;équipe n&apos;a encore traité de ticket.
               </p>
               <Link
                 href="/app/agents"
-                className="text-xs text-[#0D1B3D] font-semibold hover:underline inline-flex items-center gap-1"
+                className="text-xs text-[#0D1B3D] font-medium hover:underline inline-flex items-center gap-1"
               >
                 <span>Inviter des collaborateurs</span>
                 <ArrowUpRight className="w-3 h-3" />
               </Link>
             </div>
           ) : (
-            <div className="divide-y divide-[#E5E4DF] text-xs">
-              {data.agentPerformance.map((a) => (
-                <div key={a.agentId} className="py-2.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <span className="text-[#0D1B3D] font-semibold block truncate">{a.name}</span>
-                    <span className="text-slate-400 text-[11px] capitalize">Rôle : {a.role.toLowerCase()}</span>
-                  </div>
-                  <div className="text-right shrink-0 tabular-nums">
-                    <span className="text-[#15803D] font-semibold block">
-                      {a.resolved} résolu{a.resolved > 1 ? 's' : ''} / {a.handled} confié{a.handled > 1 ? 's' : ''}
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {a.handled > 0 ? `${Math.round((a.resolved / a.handled) * 100)}% d'efficacité` : 'En attente d’assignation'}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="zalisk-table-head">
+                  <th className="py-2 px-4 font-medium">Collaborateur</th>
+                  <th className="py-2 px-3 font-medium text-right">Confiés</th>
+                  <th className="py-2 px-3 font-medium text-right">Résolus</th>
+                  <th className="py-2 px-4 font-medium text-right">Efficacité</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#ECEBE6] text-xs">
+                {data.agentPerformance.map((a) => {
+                  const pct = a.handled > 0 ? Math.round((a.resolved / a.handled) * 100) : null;
+                  return (
+                    <tr key={a.agentId} className="hover:bg-[#FAFAF8]">
+                      <td className="py-2.5 px-4">
+                        <div className="font-medium text-[#0D1B3D] truncate">{a.name}</div>
+                        <div className="text-[11px] text-slate-400 capitalize">{a.role.toLowerCase()}</div>
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-600 tabular-nums">{a.handled}</td>
+                      <td className="py-2.5 px-3 text-right font-medium text-[#0D1B3D] tabular-nums">{a.resolved}</td>
+                      <td className="py-2.5 px-4 text-right text-slate-600 tabular-nums">
+                        {pct !== null ? `${pct}%` : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           )}
         </div>
       </div>

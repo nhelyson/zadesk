@@ -5,8 +5,10 @@ import { useRouter } from 'next/navigation';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Bell,
+  Bot,
   Check,
   CheckCheck,
+  Hand,
   MessageSquare,
   Layers,
   FolderKanban,
@@ -17,23 +19,38 @@ import {
   ShieldAlert,
   Inbox,
   Loader2,
+  X,
 } from 'lucide-react';
 import { useWorkspace } from './WorkspaceContext';
+import { agentApi } from '@/lib/api';
 import { formatRelativeTimeFr } from '@/components/pulse/pulseState';
 import type { WorkspaceNotificationItem } from '@/types/notifications';
 
 function getNotificationIcon(item: WorkspaceNotificationItem) {
-  if (item.category === 'CONTROL_CENTER' || item.severity === 'CRITICAL') {
-    return item.severity === 'CRITICAL' ? (
-      <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
-    ) : (
-      <Radar className="w-3.5 h-3.5 text-[#0D1B3D]" />
-    );
+  if (item.category === 'CRITICAL_ALERT' || item.severity === 'CRITICAL') {
+    return <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />;
+  }
+  if (item.category === 'CONTROL_CENTER') {
+    return <Radar className="w-3.5 h-3.5 text-[#0D1B3D]" />;
+  }
+  if (item.category === 'AI_ACTIVITY') {
+    return <Bot className="w-3.5 h-3.5 text-[#0D1B3D]" />;
   }
   if (item.category === 'TICKET') {
     return <FolderKanban className="w-3.5 h-3.5 text-[#0D1B3D]" />;
   }
   switch (item.type) {
+    case 'AI_HANDOFF_PROPOSED':
+    case 'AI_HANDOFF_REQUIRED':
+    case 'AI_HUMAN_REQUESTED':
+      return <Hand className="w-3.5 h-3.5 text-amber-600" />;
+    case 'AI_HANDOFF_ACCEPTED':
+    case 'AI_HUMAN_TAKEOVER':
+      return <UserCheck className="w-3.5 h-3.5 text-[#15803D]" />;
+    case 'AI_HANDOFF_DECLINED':
+    case 'AI_HANDOFF_NO_CANDIDATE':
+    case 'AI_WAITING_ASSIGNMENT':
+      return <Inbox className="w-3.5 h-3.5 text-amber-600" />;
     case 'CONVERSATION_HELP_REQUESTED':
       return <LifeBuoy className="w-3.5 h-3.5 text-amber-600" />;
     case 'CONVERSATION_SHARED':
@@ -51,6 +68,30 @@ function getNotificationIcon(item: WorkspaceNotificationItem) {
 
 function getTypeLabel(item: WorkspaceNotificationItem): string {
   switch (item.type) {
+    case 'AI_CONVERSATION_STARTED':
+      return 'Activité IA · Démarrée';
+    case 'AI_CONVERSATION_COMPLETED':
+      return 'Activité IA · Terminée';
+    case 'AI_HUMAN_REQUESTED':
+      return 'Intervention · Client';
+    case 'AI_HANDOFF_REQUIRED':
+      return 'Intervention requise';
+    case 'AI_HANDOFF_PROPOSED':
+      return 'Pressenti · Reprise';
+    case 'AI_HANDOFF_ACCEPTED':
+      return 'Reprise acceptée';
+    case 'AI_HANDOFF_DECLINED':
+      return 'Reprise déclinée';
+    case 'AI_WAITING_ASSIGNMENT':
+      return 'File d’attente IA';
+    case 'AI_HUMAN_TAKEOVER':
+      return 'Reprise manuelle';
+    case 'AI_SENSITIVE_ALERT':
+      return 'Alerte sensible';
+    case 'AI_HANDOFF_NO_CANDIDATE':
+      return 'Alerte · Aucun candidat';
+    case 'AI_HANDOFF_ERROR':
+      return 'Alerte · Erreur transfert';
     case 'CONVERSATION_CREATED':
       return 'Pulse · Nouvelle conv.';
     case 'CONVERSATION_ASSIGNED':
@@ -84,6 +125,7 @@ export const NotificationCenter: React.FC = () => {
   const router = useRouter();
   const prefersReducedMotion = useReducedMotion();
   const {
+    currentWorkspace,
     notifications,
     unreadNotificationsCount,
     notificationsLoading,
@@ -95,7 +137,10 @@ export const NotificationCenter: React.FC = () => {
   } = useWorkspace();
 
   const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState<'all' | 'unread'>('all');
+  const [filter, setFilter] = useState<'all' | 'unread' | 'intervention' | 'alerts' | 'ai'>('all');
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [handledProposalIds, setHandledProposalIds] = useState<Record<string, 'accepted' | 'declined'>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -119,8 +164,56 @@ export const NotificationCenter: React.FC = () => {
     if (filter === 'unread') {
       return notifications.filter((n) => !n.isRead);
     }
+    if (filter === 'intervention') {
+      return notifications.filter(
+        (n) =>
+          n.category === 'HUMAN_INTERVENTION' ||
+          n.type === 'CONVERSATION_HELP_REQUESTED' ||
+          n.type === 'CONVERSATION_UNASSIGNED'
+      );
+    }
+    if (filter === 'alerts') {
+      return notifications.filter(
+        (n) =>
+          n.category === 'CRITICAL_ALERT' ||
+          n.severity === 'CRITICAL' ||
+          n.type === 'CONTROL_CENTER_ALERT'
+      );
+    }
+    if (filter === 'ai') {
+      return notifications.filter(
+        (n) => n.category === 'AI_ACTIVITY' || String(n.type || '').startsWith('AI_')
+      );
+    }
     return notifications;
   }, [notifications, filter]);
+
+  const handleProposalDecision = async (
+    item: WorkspaceNotificationItem,
+    decision: 'accept' | 'decline'
+  ) => {
+    if (!currentWorkspace?.id || !item.conversationId || actionBusyId) return;
+    setActionBusyId(item.id);
+    setActionError(null);
+    try {
+      if (decision === 'accept') {
+        await agentApi.acceptHandoffProposal(currentWorkspace.id, item.conversationId);
+        setHandledProposalIds((prev) => ({ ...prev, [item.id]: 'accepted' }));
+        if (!item.isRead) void markNotificationRead(item.id);
+        setOpen(false);
+        router.push(`/app/conversations?id=${encodeURIComponent(item.conversationId)}`);
+      } else {
+        await agentApi.declineHandoffProposal(currentWorkspace.id, item.conversationId);
+        setHandledProposalIds((prev) => ({ ...prev, [item.id]: 'declined' }));
+        if (!item.isRead) void markNotificationRead(item.id);
+      }
+      void refreshNotifications();
+    } catch (err: any) {
+      setActionError(err?.message || 'Action impossible sur cette proposition.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
 
   const handleToggle = () => {
     const next = !open;
@@ -220,26 +313,48 @@ export const NotificationCenter: React.FC = () => {
               )}
             </div>
 
-            {/* Filtre Toutes / Non lues */}
-            <div className="px-4 py-2 border-b border-[#0D1B3D]/6 bg-[#F8F7F3]/75 flex items-center gap-1.5 shrink-0">
-              {(['all', 'unread'] as const).map((tab) => {
-                const active = filter === tab;
+            {/* Filtres par catégorie opérationnelle */}
+            <div className="px-3.5 py-2 border-b border-[#0D1B3D]/6 bg-[#F8F7F3]/75 flex items-center gap-1 overflow-x-auto shrink-0">
+              {(
+                [
+                  { id: 'all', label: 'Toutes' },
+                  { id: 'unread', label: 'Non lues' },
+                  { id: 'intervention', label: 'Relais' },
+                  { id: 'alerts', label: 'Alertes' },
+                  { id: 'ai', label: 'IA' },
+                ] as const
+              ).map((tab) => {
+                const active = filter === tab.id;
                 return (
                   <button
-                    key={tab}
+                    key={tab.id}
                     type="button"
-                    onClick={() => setFilter(tab)}
-                    className={`px-2.5 h-6 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    onClick={() => setFilter(tab.id)}
+                    className={`px-2 h-6 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                       active
                         ? 'bg-white text-[#0D1B3D] border border-[#0D1B3D]/10 shadow-[0_1px_2px_rgba(13,27,61,0.06)]'
                         : 'text-slate-500 hover:text-[#0D1B3D]'
                     }`}
                   >
-                    {tab === 'all' ? 'Toutes' : 'Non lues'}
+                    {tab.label}
                   </button>
                 );
               })}
             </div>
+
+            {actionError && (
+              <div className="px-4 py-2 bg-rose-50 border-b border-rose-200/70 text-[11px] text-rose-700 flex items-center justify-between gap-2 shrink-0">
+                <span className="truncate">{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                  aria-label="Fermer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
 
             {/* Liste chronologique */}
             <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-[#0D1B3D]/6">
@@ -315,16 +430,49 @@ export const NotificationCenter: React.FC = () => {
                         )}
                       </button>
 
-                      {/* Actions contextuelles : Pulse + Marquer comme lue */}
-                      <div className="flex items-center justify-between gap-2 mt-2">
-                        <div className="flex items-center gap-1.5">
+                      {/* Actions contextuelles : Accepter/Refuser proposition + Ouvrir + Pulse + Marquer comme lue */}
+                      <div className="flex items-center justify-between gap-2 mt-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {item.type === 'AI_HANDOFF_PROPOSED' &&
+                            item.conversationId &&
+                            !handledProposalIds[item.id] && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={actionBusyId === item.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleProposalDecision(item, 'accept');
+                                  }}
+                                  className="px-2.5 h-6 rounded-md bg-[#0D1B3D] hover:bg-[#162854] text-white text-[10.5px] font-semibold cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  Accepter
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={actionBusyId === item.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleProposalDecision(item, 'decline');
+                                  }}
+                                  className="px-2 h-6 rounded-md bg-white border border-[#0D1B3D]/15 hover:border-[#0D1B3D]/30 text-[10.5px] font-semibold text-slate-600 hover:text-[#0D1B3D] cursor-pointer transition-colors disabled:opacity-50"
+                                >
+                                  Refuser
+                                </button>
+                              </>
+                            )}
+                          {handledProposalIds[item.id] && (
+                            <span className="text-[10.5px] font-semibold text-[#047857]">
+                              {handledProposalIds[item.id] === 'accepted' ? 'Reprise acceptée' : 'Proposition déclinée'}
+                            </span>
+                          )}
                           {item.actionUrl && (
                             <button
                               type="button"
                               onClick={() => void handleOpenNotification(item, false)}
                               className="px-2 h-6 rounded-md bg-white border border-[#0D1B3D]/10 hover:border-[#0D1B3D]/25 text-[10.5px] font-semibold text-[#0D1B3D] cursor-pointer transition-colors"
                             >
-                              Ouvrir
+                              Consulter
                             </button>
                           )}
                           {item.pulseNodeId && (

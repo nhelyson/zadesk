@@ -736,8 +736,8 @@ export function getSupportAvailabilityInfo(
       statusBadge = {
         label: "Conseillers en ligne",
         variant: "open",
-        dotColor: "bg-emerald-500",
-        textColor: "text-emerald-700",
+        dotColor: "bg-[#0D1B3D]",
+        textColor: "text-[#0D1B3D]",
       };
       shortStatusBadge = "Conseillers disponibles";
     } else {
@@ -758,8 +758,8 @@ export function getSupportAvailabilityInfo(
     statusBadge = {
       label: "Assistance active 24/7",
       variant: "always-active",
-      dotColor: "bg-emerald-500",
-      textColor: "text-emerald-700",
+      dotColor: "bg-[#0D1B3D]",
+      textColor: "text-[#0D1B3D]",
     };
     shortStatusBadge = "Assistance active 24/7";
     humanText = `Conseillers d'assistance : ${fallbackHours}`;

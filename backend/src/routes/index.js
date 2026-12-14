@@ -5,6 +5,7 @@ import publicRoutes from "./publicRoutes.js";
 import commercialRoutes from "./commercialRoutes.js";
 import saspayWebhookRoutes from "./saspayWebhookRoutes.js";
 import { isRedisReady } from "../config/redis.js";
+import { getRagHealthStatus } from "../config/mongoRag.js";
 import { prisma } from "../lib/prisma.js";
 import { queueManager } from "../queues/queueManager.js";
 
@@ -21,17 +22,22 @@ apiRouter.get("/health", async (req, res) => {
   }
 
   const cacheStatus = isRedisReady() ? "connected" : "fallback";
+  const ragHealth = await getRagHealthStatus();
   const isHealthy = dbStatus === "connected";
+  const isDegraded =
+    cacheStatus !== "connected" ||
+    (ragHealth.enabled && ragHealth.status !== "connected");
 
-  // Returns 200 if DB is healthy (even if Redis is in fallback mode, as CacheService degrades gracefully)
+  // Returns 200 if core PostgreSQL DB is healthy (even if Redis or MongoDB/RAG is unavailable)
   // Returns 503 only if core database is disconnected
   res.status(isHealthy ? 200 : 503).json({
-    status: isHealthy ? (cacheStatus === "connected" ? "ok" : "degraded") : "unhealthy",
+    status: isHealthy ? (isDegraded ? "degraded" : "ok") : "unhealthy",
     service: "zadesk-api",
     timestamp: new Date().toISOString(),
     services: {
       database: dbStatus,
       cache: cacheStatus,
+      rag: ragHealth,
     },
   });
 });

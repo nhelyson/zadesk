@@ -54,7 +54,7 @@ function ProInviteCard() {
       className="col-span-1 md:col-span-2 lg:col-span-3 rounded-3xl bg-[#0D1B3D] text-white p-6 sm:p-8 border border-slate-800 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-6 my-2"
     >
       <div className="space-y-2 max-w-xl">
-        <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+        <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
           Espace Enseignes
         </span>
         <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight leading-snug">
@@ -67,7 +67,7 @@ function ProInviteCard() {
 
       <Link
         href="/register"
-        className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs sm:text-sm transition-all active:scale-[0.97] shrink-0 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-white hover:bg-slate-100 text-[#0D1B3D] font-bold text-xs sm:text-sm transition-all active:scale-[0.97] shrink-0 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
       >
         <span>Référencer mon entreprise</span>
         <ArrowRight className="w-4 h-4" />
@@ -220,7 +220,7 @@ function EntreprisesDirectoryContent() {
               Annuaire des Services Clients
             </h1>
             <p className="text-sm sm:text-base text-slate-600 max-w-xl mx-auto leading-relaxed">
-              Trouvez une entreprise certifiée sur Zalisk et ouvrez directement un échange avec son service après-vente.
+              Trouvez une entreprise sur Zalisk et ouvrez directement un échange avec son service après-vente.
             </p>
           </div>
 
