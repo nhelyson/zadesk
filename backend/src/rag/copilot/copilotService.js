@@ -28,6 +28,7 @@ import { analyzeConversationAttachment } from "../vision/visionAnalysisService.j
 import { visionRepository } from "../vision/visionRepository.js";
 import { buildRagQueryFromVisionAnalysis } from "../vision/visionRagBridge.js";
 import { detectExplicitHumanRequest, evaluateExecutionDirective } from "./autonomyPolicy.js";
+import { evaluateCognitiveTurn } from "../cognitive/cognitiveBrainService.js";
 import { copilotRepository, ensureCopilotIndexes } from "./copilotRepository.js";
 import {
   isCacheableCopilotMessage,
@@ -2214,6 +2215,32 @@ export async function runConversationCopilotAnalysis(
     await repo.upsertInsight(db, insight).catch((err) => {
       logger.warn(`[Copilot] Impossible de persister l'insight (${cleanConv}): ${err.message}`);
     });
+  }
+
+  // Non-blocking cognitive brain update: track multi-objectives, facts & source conflicts in aiSupervisionState
+  if (!deps.skipCognitiveBrain && cleanWs && cleanConv && String(customerMessage || "").trim()) {
+    try {
+      const docSourcesForBrain = (Array.isArray(sources) ? sources : []).map((s) => ({
+        workspaceId: cleanWs,
+        sourceId: s.sourceId || s.chunkId || s.id,
+        title: s.title || s.sourceTitle || "Source RAG",
+        text: s.excerpt || s.text || "",
+        version: s.version || 1,
+      }));
+      await evaluateCognitiveTurn(
+        {
+          workspaceId: cleanWs,
+          conversationId: cleanConv,
+          customerMessage,
+          documentarySources: docSourcesForBrain,
+          establishments: companyContext?.establishments || [],
+          autonomyMode: wsAiConfig?.autonomyMode || "COPILOT",
+        },
+        { prisma: deps.prisma || prisma }
+      );
+    } catch (cogErr) {
+      logger.warn(`[CognitiveBrain] Mise à jour non-bloquante ignorée (${cleanConv}): ${cogErr?.message}`);
+    }
   }
 
   // 5. Store reusable STATELESS AI-generated response in 2-Tier Cache (Redis Exact + MongoDB Semantic)

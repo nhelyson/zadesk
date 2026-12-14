@@ -97,6 +97,11 @@ export const DEFAULT_AI_AUTOMATION_CONFIG = Object.freeze({
     maxClarificationTurns: 2,
     maxConsecutiveAutoReplies: 6,
   },
+  proactivity: {
+    internal: true,
+    operational: false,
+    relational: false,
+  },
 });
 
 const escalationRuleSchema = z.object({
@@ -144,6 +149,13 @@ const aiAutomationPatchSchema = z.object({
       autoSendClarifications: z.boolean().optional(),
       maxClarificationTurns: z.number().int().min(1).max(4).optional(),
       maxConsecutiveAutoReplies: z.number().int().min(1).max(12).optional(),
+    })
+    .optional(),
+  proactivity: z
+    .object({
+      internal: z.boolean().optional(),
+      operational: z.boolean().optional(),
+      relational: z.boolean().optional(),
     })
     .optional(),
 });
@@ -242,6 +254,20 @@ export function normalizeAiAutomationConfig(raw = null) {
           : DEFAULT_AI_AUTOMATION_CONFIG.automationGuards.autoSendClarifications,
       maxClarificationTurns,
       maxConsecutiveAutoReplies,
+    },
+    proactivity: {
+      internal:
+        typeof input.proactivity?.internal === "boolean"
+          ? input.proactivity.internal
+          : DEFAULT_AI_AUTOMATION_CONFIG.proactivity.internal,
+      operational:
+        typeof input.proactivity?.operational === "boolean"
+          ? input.proactivity.operational
+          : DEFAULT_AI_AUTOMATION_CONFIG.proactivity.operational,
+      relational:
+        typeof input.proactivity?.relational === "boolean"
+          ? input.proactivity.relational
+          : DEFAULT_AI_AUTOMATION_CONFIG.proactivity.relational,
     },
   };
 }
@@ -406,6 +432,10 @@ export async function updateWorkspaceAiAutomationConfig(
     automationGuards: {
       ...current.automationGuards,
       ...(data.automationGuards || {}),
+    },
+    proactivity: {
+      ...current.proactivity,
+      ...(data.proactivity || {}),
     },
   });
 

@@ -16,6 +16,10 @@ import {
   runConversationCopilotAnalysis,
 } from "../rag/copilot/copilotService.js";
 import {
+  COGNITIVE_EVENT_JOB_NAME,
+  processCognitiveEvent,
+} from "../rag/cognitive/cognitiveBrainService.js";
+import {
   detectExplicitHumanRequest,
   executeControlledAutomation,
   isActiveWaitingRoomEligible,
@@ -152,6 +156,19 @@ async function processRagJob(job) {
       }
       throw err;
     }
+  }
+
+  if (name === COGNITIVE_EVENT_JOB_NAME) {
+    const { workspaceId, conversationId, eventType } = data;
+    if (!workspaceId || !conversationId || !eventType) {
+      throw new UnrecoverableError("Payload COGNITIVE_EVENT incomplet (workspaceId/conversationId/eventType).");
+    }
+    const wsConfig = await getWorkspaceAiAutomationConfig(workspaceId).catch(() => null);
+    return processCognitiveEvent({
+      ...data,
+      proactivityConfig: data.proactivityConfig || wsConfig?.proactivity,
+      autonomyMode: data.autonomyMode || wsConfig?.autonomyMode || COPILOT_AUTONOMY_MODES.COPILOT,
+    });
   }
 
   if (name === COPILOT_JOB_NAME) {
