@@ -7,6 +7,8 @@ import { EstablishmentModal } from "./EstablishmentModal";
 import { CompanyPublicHeader } from "./CompanyPublicHeader";
 import { CompanyHeroCard } from "./CompanyHeroCard";
 import { InlineTicketCard } from "./InlineTicketCard";
+import { AiRichMessage } from "@/components/chat/AiRichMessage";
+import { AiContextualCards } from "@/components/chat/AiContextualCards";
 import { getSupportAvailabilityInfo } from "@/lib/brandTheme";
 import {
   sendPublicChatMessage,
@@ -751,17 +753,22 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
     }
   };
 
-  const handleSend = async (retryTarget?: {
-    messageId: string;
-    text: string;
-    attachments: ChatAttachment[];
-    replyTo?: PublicChatReplyTo | null;
-  }) => {
+  const handleSend = async (
+    retryTarget?: {
+      messageId: string;
+      text: string;
+      attachments: ChatAttachment[];
+      replyTo?: PublicChatReplyTo | null;
+    },
+    overrideText?: string
+  ) => {
     if (isSending) return;
     setUploadError(null);
     stopCustomerTypingNow();
 
-    const text = (retryTarget ? retryTarget.text : input).trim();
+    const text = (
+      retryTarget ? retryTarget.text : overrideText !== undefined ? overrideText : input
+    ).trim();
     const currentAttachments = retryTarget ? [...retryTarget.attachments] : [...attachments];
     const currentReplyTo = retryTarget ? retryTarget.replyTo || null : replyTarget;
 
@@ -1153,7 +1160,12 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                             <p className="truncate opacity-85">{m.replyTo.preview}</p>
                           </div>
                         )}
-                        {m.text && <p className="whitespace-pre-line break-words">{m.text}</p>}
+                        {m.text &&
+                          (isCustomer ? (
+                            <p className="whitespace-pre-line break-words">{m.text}</p>
+                          ) : (
+                            <AiRichMessage content={m.text} />
+                          ))}
 
                         {/* Pièces jointes réelles */}
                         {m.attachments && m.attachments.length > 0 && (
@@ -1254,6 +1266,26 @@ export function CompanyConversationalView({ company }: CompanyConversationalView
                     </div>
                   );
                 })}
+
+                {/* Mini-cartes d'agences & suggestions rapides contextuelles sous la dernière réponse IA */}
+                {!enterpriseTyping.active &&
+                  !isSending &&
+                  messages.length > 0 &&
+                  messages[messages.length - 1].sender === "agent" && (
+                    <div className="max-w-[85%] pl-1">
+                      <AiContextualCards
+                        lastAiText={messages[messages.length - 1].text || ""}
+                        lastCustomerText={
+                          [...messages]
+                            .reverse()
+                            .find((x) => x.sender === "customer")?.text || ""
+                        }
+                        establishments={company.establishments || []}
+                        onQuickPrompt={(prompt) => handleSend(undefined, prompt)}
+                        disabled={isSending}
+                      />
+                    </div>
+                  )}
 
                 {enterpriseTyping.active && (
                   <div className="flex flex-col items-start">

@@ -581,6 +581,9 @@ export async function invalidateWorkspaceDataCache(workspaceId) {
     await Promise.all([
       cacheService.del(`workspace:${workspaceId}:dashboard`),
       cacheService.del(`workspace:${workspaceId}:analytics`),
+      cacheService.del(`workspace:${workspaceId}:analytics:7d`),
+      cacheService.del(`workspace:${workspaceId}:analytics:30d`),
+      cacheService.del(`workspace:${workspaceId}:analytics:90d`),
       cacheService.del(`workspace:${workspaceId}:tickets`),
       cacheService.del(`workspace:${workspaceId}:conversations`),
       cacheService.del(`workspace:${workspaceId}:customers`),
@@ -1263,41 +1266,80 @@ export async function getWorkspaceKnowledge(workspaceId) {
 
 
 /**
- * Get Workspace Business Analytics
+ * Get Workspace Business Analytics (ROI, IA, CSAT, FRT, Canaux & Lacunes Connaissances)
  */
-export async function getWorkspaceAnalytics(workspaceId) {
-  const cacheKey = `workspace:${workspaceId}:analytics`;
+export async function getWorkspaceAnalytics(workspaceId, options = {}) {
+  const rawDays = Number.parseInt(String(options?.days ?? 30), 10);
+  const periodDays = [7, 30, 90].includes(rawDays) ? rawDays : 30;
+  const cacheKey = `workspace:${workspaceId}:analytics:${periodDays}d`;
 
   return cacheService.wrap(
     cacheKey,
     async () => {
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const now = Date.now();
+      const periodStart = new Date(now - periodDays * 24 * 60 * 60 * 1000);
+      const prevPeriodStart = new Date(now - periodDays * 2 * 24 * 60 * 60 * 1000);
 
-      // 1. Real queries on actual conversations, tickets, and team members
       const [
-        totalRequests,
-        escalatedTickets,
-        resolvedTickets,
-        categoryGroups,
+        conversations,
+        prevConversationsCount,
+        tickets,
+        prevTicketsCount,
         activeMembers,
       ] = await Promise.all([
+        prisma.conversation.findMany({
+          where: { workspaceId, createdAt: { gte: periodStart } },
+          select: {
+            id: true,
+            channel: true,
+            status: true,
+            assignedAgentId: true,
+            aiPaused: true,
+            aiPausedReason: true,
+            aiAutoReplyCount: true,
+            aiSupervisionState: true,
+            createdAt: true,
+            messages: {
+              select: {
+                senderType: true,
+                content: true,
+                createdAt: true,
+              },
+              orderBy: { createdAt: "asc" },
+              take: 25,
+            },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 1500,
+        }),
         prisma.conversation.count({
-          where: { workspaceId, createdAt: { gte: thirtyDaysAgo } },
-        }),
-        prisma.ticket.count({
-          where: { workspaceId, createdAt: { gte: thirtyDaysAgo } },
-        }),
-        prisma.ticket.count({
-          where: { workspaceId, status: "RESOLVED", createdAt: { gte: thirtyDaysAgo } },
-        }),
-        prisma.ticket.groupBy({
-          by: ["category"],
           where: {
             workspaceId,
-            createdAt: { gte: thirtyDaysAgo },
-            category: { not: null },
+            createdAt: { gte: prevPeriodStart, lt: periodStart },
           },
-          _count: { id: true },
+        }),
+        prisma.ticket.findMany({
+          where: { workspaceId, createdAt: { gte: periodStart } },
+          select: {
+            id: true,
+            reference: true,
+            status: true,
+            category: true,
+            assignedAgentId: true,
+            customerName: true,
+            createdAt: true,
+            resolvedAt: true,
+            closedAt: true,
+            metadata: true,
+          },
+          orderBy: { createdAt: "desc" },
+          take: 1500,
+        }),
+        prisma.ticket.count({
+          where: {
+            workspaceId,
+            createdAt: { gte: prevPeriodStart, lt: periodStart },
+          },
         }),
         prisma.membership.findMany({
           where: { workspaceId },
@@ -1309,57 +1351,353 @@ export async function getWorkspaceAnalytics(workspaceId) {
         }),
       ]);
 
-      const totalCategorized = categoryGroups.reduce((acc, g) => acc + g._count.id, 0);
-      const topIssues = categoryGroups.map((g) => ({
-        category: g.category,
-        count: g._count.id,
-        percentage: totalCategorized > 0 ? Math.round((g._count.id / totalCategorized) * 100) : 0,
+      const totalRequests = conversations.length;
+      const escalatedTickets = tickets.length;
+      const resolvedTickets = tickets.filter(
+        (t) => t.status === "RESOLVED" || t.status === "CLOSED"
+      ).length;
+
+      // 1. ROI IA & Temps de première réponse (IA vs Humain)
+      let aiAutonomousCount = 0;
+      let aiAssistedCount = 0;
+      let escalatedConvCount = 0;
+      const aiFrtSeconds = [];
+      const humanFrtSeconds = [];
+      const channelMap = new Map();
+      const knowledgeGapCandidates = [];
+
+      for (const conv of conversations) {
+        const ch = (conv.channel || "PORTAL").toUpperCase();
+        channelMap.set(ch, (channelMap.get(ch) || 0) + 1);
+
+        const msgs = conv.messages || [];
+        const firstCustomerMsg = msgs.find((m) => m.senderType === "CUSTOMER");
+        const firstAiMsg = msgs.find((m) => m.senderType === "AI");
+        const firstAgentMsg = msgs.find((m) => m.senderType === "AGENT_REPLY");
+
+        const hasAi = Boolean(firstAiMsg) || (conv.aiAutoReplyCount || 0) > 0;
+        const hasHuman = Boolean(firstAgentMsg);
+        const isEscalated =
+          Boolean(conv.aiPaused) ||
+          Boolean(conv.assignedAgentId) ||
+          hasHuman ||
+          conv.aiSupervisionState?.status === "ESCALATED";
+
+        if (hasAi) aiAssistedCount += 1;
+        if (hasAi && !hasHuman && !conv.aiPaused) {
+          aiAutonomousCount += 1;
+        }
+        if (isEscalated) {
+          escalatedConvCount += 1;
+        }
+
+        if (firstCustomerMsg) {
+          const customerTs = new Date(firstCustomerMsg.createdAt).getTime();
+          if (firstAiMsg) {
+            const diffSec = Math.max(
+              0,
+              Math.round((new Date(firstAiMsg.createdAt).getTime() - customerTs) / 1000)
+            );
+            if (diffSec <= 3600) aiFrtSeconds.push(diffSec);
+          }
+          if (firstAgentMsg) {
+            const diffSec = Math.max(
+              0,
+              Math.round((new Date(firstAgentMsg.createdAt).getTime() - customerTs) / 1000)
+            );
+            if (diffSec <= 7 * 24 * 3600) humanFrtSeconds.push(diffSec);
+          }
+        }
+
+        // Détecter les lacunes de connaissances (escalades IA avec motif documentaire ou info manquante)
+        const reasonText = String(
+          conv.aiPausedReason ||
+            conv.aiSupervisionState?.reason ||
+            conv.aiSupervisionState?.escalationReason ||
+            ""
+        ).trim();
+        const isKnowledgeGap =
+          Boolean(reasonText) &&
+          /(connaissance|document|rag|insufficient|no_evidence|missing|absent|inconnu|non couvert|clarif|escalad|humain)/i.test(
+            reasonText
+          );
+        if (isKnowledgeGap && firstCustomerMsg?.content) {
+          const cleanQuestion = firstCustomerMsg.content.trim().slice(0, 180);
+          if (cleanQuestion.length >= 6) {
+            knowledgeGapCandidates.push({
+              question: cleanQuestion,
+              reason: reasonText.slice(0, 120),
+              conversationId: conv.id,
+              createdAt: conv.createdAt,
+            });
+          }
+        }
+      }
+
+      // Regrouper les lacunes de connaissances similaires (normalisation légère)
+      const gapMap = new Map();
+      for (const item of knowledgeGapCandidates) {
+        const key = item.question
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s]/gu, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 72);
+        if (!key) continue;
+        const existing = gapMap.get(key);
+        if (existing) {
+          existing.count += 1;
+          if (new Date(item.createdAt) > new Date(existing.lastSeenAt)) {
+            existing.lastSeenAt = item.createdAt;
+            existing.conversationId = item.conversationId;
+          }
+        } else {
+          gapMap.set(key, {
+            question: item.question,
+            reason: item.reason,
+            count: 1,
+            lastSeenAt: item.createdAt,
+            conversationId: item.conversationId,
+          });
+        }
+      }
+      const knowledgeGaps = Array.from(gapMap.values())
+        .sort((a, b) => b.count - a.count || new Date(b.lastSeenAt) - new Date(a.lastSeenAt))
+        .slice(0, 6);
+
+      // 2. CSAT & Temps moyen de résolution des tickets
+      const csatDist = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+      const recentFeedback = [];
+      const resolutionMinutesAll = [];
+      const agentStatsMap = new Map();
+      const categoryCounts = new Map();
+
+      for (const ticket of tickets) {
+        if (ticket.category) {
+          categoryCounts.set(ticket.category, (categoryCounts.get(ticket.category) || 0) + 1);
+        }
+
+        const resolvedTs = ticket.resolvedAt || ticket.closedAt;
+        let resMin = null;
+        if (resolvedTs && (ticket.status === "RESOLVED" || ticket.status === "CLOSED")) {
+          const diffMin = Math.max(
+            1,
+            Math.round((new Date(resolvedTs).getTime() - new Date(ticket.createdAt).getTime()) / 60000)
+          );
+          if (diffMin <= 60 * 24 * 60) {
+            resMin = diffMin;
+            resolutionMinutesAll.push(diffMin);
+          }
+        }
+
+        const meta =
+          ticket.metadata && typeof ticket.metadata === "object" ? ticket.metadata : {};
+        const csat =
+          meta.customerSatisfaction && typeof meta.customerSatisfaction === "object"
+            ? meta.customerSatisfaction
+            : null;
+        const score = Number(csat?.score);
+        const hasValidScore = Number.isInteger(score) && score >= 1 && score <= 5;
+        if (hasValidScore) {
+          csatDist[score] += 1;
+          recentFeedback.push({
+            ticketReference: ticket.reference,
+            score,
+            comment: typeof csat.comment === "string" && csat.comment.trim() ? csat.comment.trim() : null,
+            ratedAt: csat.ratedAt || ticket.resolvedAt || ticket.createdAt,
+            customerName: ticket.customerName || "Client",
+          });
+        }
+
+        if (ticket.assignedAgentId) {
+          const st = agentStatsMap.get(ticket.assignedAgentId) || {
+            handled: 0,
+            resolved: 0,
+            resMinutes: [],
+            csatScores: [],
+          };
+          st.handled += 1;
+          if (ticket.status === "RESOLVED" || ticket.status === "CLOSED") {
+            st.resolved += 1;
+          }
+          if (resMin !== null) st.resMinutes.push(resMin);
+          if (hasValidScore) st.csatScores.push(score);
+          agentStatsMap.set(ticket.assignedAgentId, st);
+        }
+      }
+
+      const totalCsatResponses =
+        csatDist[1] + csatDist[2] + csatDist[3] + csatDist[4] + csatDist[5];
+      const csatSum =
+        csatDist[1] * 1 +
+        csatDist[2] * 2 +
+        csatDist[3] * 3 +
+        csatDist[4] * 4 +
+        csatDist[5] * 5;
+      const avgCsatScore =
+        totalCsatResponses > 0 ? Number((csatSum / totalCsatResponses).toFixed(2)) : null;
+      const satisfiedCount = csatDist[4] + csatDist[5];
+      const satisfiedRate =
+        totalCsatResponses > 0 ? Math.round((satisfiedCount / totalCsatResponses) * 100) : null;
+
+      const csatDistribution = [5, 4, 3, 2, 1].map((score) => ({
+        score,
+        count: csatDist[score],
+        pct: totalCsatResponses > 0 ? Math.round((csatDist[score] / totalCsatResponses) * 100) : 0,
       }));
 
-      // Agent performance computed from real assignments
-      const agentPerformance = await Promise.all(
-        activeMembers.map(async (m) => {
-          const handled = await prisma.ticket.count({
-            where: {
-              workspaceId,
-              assignedAgentId: m.userId,
-              createdAt: { gte: thirtyDaysAgo },
-            },
-          });
-          const resolved = await prisma.ticket.count({
-            where: {
-              workspaceId,
-              assignedAgentId: m.userId,
-              status: "RESOLVED",
-              createdAt: { gte: thirtyDaysAgo },
-            },
-          });
-          const name = [m.user?.firstName, m.user?.lastName].filter(Boolean).join(" ") || m.user?.email || "Agent";
-          return {
-            agentId: m.userId,
-            name,
-            role: m.role,
-            handled,
-            resolved,
-            avgTime: null, // Données de temps moyen indisponibles sans volume d'escalade
-            satisfaction: null, // Sondages CSAT en cours de développement
-          };
-        })
-      );
+      recentFeedback.sort((a, b) => new Date(b.ratedAt).getTime() - new Date(a.ratedAt).getTime());
+
+      const avg = (arr) =>
+        arr.length > 0 ? Math.round(arr.reduce((s, v) => s + v, 0) / arr.length) : null;
+      const avgFirstResponseAiSec = avg(aiFrtSeconds);
+      const avgFirstResponseHumanSec = avg(humanFrtSeconds);
+      const avgTicketResolutionMin = avg(resolutionMinutesAll);
+
+      const aiAutonomousRate =
+        totalRequests > 0 ? Math.round((aiAutonomousCount / totalRequests) * 100) : null;
+      const escalationRate =
+        totalRequests > 0 ? Math.round((escalatedConvCount / totalRequests) * 100) : null;
+      const conversationsDeltaPct =
+        prevConversationsCount > 0
+          ? Math.round(((totalRequests - prevConversationsCount) / prevConversationsCount) * 100)
+          : null;
+      const ticketsDeltaPct =
+        prevTicketsCount > 0
+          ? Math.round(((escalatedTickets - prevTicketsCount) / prevTicketsCount) * 100)
+          : null;
+
+      const channelLabels = {
+        WEB_WIDGET: "Widget Web",
+        PORTAL: "Portail public",
+        WHATSAPP: "WhatsApp",
+        EMAIL: "E-mail",
+      };
+      const channels = Array.from(channelMap.entries())
+        .map(([channel, count]) => ({
+          channel,
+          label: channelLabels[channel] || channel,
+          count,
+          percentage: totalRequests > 0 ? Math.round((count / totalRequests) * 100) : 0,
+        }))
+        .sort((a, b) => b.count - a.count);
+
+      const totalCategorized = Array.from(categoryCounts.values()).reduce((s, v) => s + v, 0);
+      const topIssues = Array.from(categoryCounts.entries())
+        .map(([category, count]) => ({
+          category,
+          count,
+          percentage: totalCategorized > 0 ? Math.round((count / totalCategorized) * 100) : 0,
+        }))
+        .sort((a, b) => b.count - a.count);
+
+      const formatDurationMin = (min) => {
+        if (min === null) return null;
+        if (min < 60) return `${min} min`;
+        const h = Math.floor(min / 60);
+        const rem = min % 60;
+        return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+      };
+
+      const agentPerformance = activeMembers.map((m) => {
+        const st = agentStatsMap.get(m.userId) || {
+          handled: 0,
+          resolved: 0,
+          resMinutes: [],
+          csatScores: [],
+        };
+        const avgRes = avg(st.resMinutes);
+        const avgAgentCsat =
+          st.csatScores.length > 0
+            ? `${(
+                st.csatScores.reduce((s, v) => s + v, 0) / st.csatScores.length
+              ).toFixed(1)}/5`
+            : null;
+        const name =
+          [m.user?.firstName, m.user?.lastName].filter(Boolean).join(" ") ||
+          m.user?.email ||
+          "Agent";
+        return {
+          agentId: m.userId,
+          name,
+          role: m.role,
+          handled: st.handled,
+          resolved: st.resolved,
+          avgTime: formatDurationMin(avgRes),
+          satisfaction: avgAgentCsat,
+        };
+      });
+
+      const periodLabel =
+        periodDays === 7
+          ? "7 derniers jours"
+          : periodDays === 90
+          ? "90 derniers jours"
+          : "30 derniers jours";
 
       return {
-        period: "Derniers 30 jours",
+        period: periodLabel,
+        periodDays,
         kpis: [
-          { label: "Total Demandes", value: String(totalRequests), change: null },
-          { label: "Résolues par IA", value: "0 (En préparation)", change: null },
-          { label: "Tickets Créés", value: String(escalatedTickets), change: null },
-          { label: "Tickets Résolus", value: String(resolvedTickets), change: null },
+          {
+            label: "Total Demandes",
+            value: String(totalRequests),
+            change:
+              conversationsDeltaPct !== null
+                ? `${conversationsDeltaPct >= 0 ? "+" : ""}${conversationsDeltaPct}%`
+                : null,
+          },
+          {
+            label: "Résolues par IA",
+            value:
+              aiAutonomousRate !== null
+                ? `${aiAutonomousRate}% (${aiAutonomousCount})`
+                : "0%",
+            change: null,
+          },
+          {
+            label: "Tickets Créés",
+            value: String(escalatedTickets),
+            change:
+              ticketsDeltaPct !== null
+                ? `${ticketsDeltaPct >= 0 ? "+" : ""}${ticketsDeltaPct}%`
+                : null,
+          },
+          {
+            label: "Tickets Résolus",
+            value: String(resolvedTickets),
+            change: null,
+          },
         ],
+        roi: {
+          totalConversations: totalRequests,
+          prevPeriodConversations: prevConversationsCount,
+          conversationsDeltaPct,
+          aiAutonomousCount,
+          aiAutonomousRate,
+          aiAssistedCount,
+          escalatedConvCount,
+          escalationRate,
+          avgFirstResponseAiSec,
+          avgFirstResponseHumanSec,
+          avgTicketResolutionMin,
+          ticketsCreated: escalatedTickets,
+          ticketsResolved: resolvedTickets,
+        },
+        csat: {
+          avgScore: avgCsatScore,
+          satisfiedRate,
+          totalResponses: totalCsatResponses,
+          distribution: csatDistribution,
+          recentFeedback: recentFeedback.slice(0, 6),
+        },
+        channels,
+        knowledgeGaps,
         topIssues,
         agentPerformance,
       };
     },
-    300
+    180
   );
 }
 

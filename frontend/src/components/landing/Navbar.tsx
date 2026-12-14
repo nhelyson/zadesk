@@ -240,6 +240,12 @@ export const Navbar = () => {
               Tarifs
             </Link>
             <Link
+              href="/docs"
+              className={`py-1 transition-colors duration-150 ${styles.navLinkHover}`}
+            >
+              Documentation
+            </Link>
+            <Link
               href="#faq"
               className={`py-1 transition-colors duration-150 ${styles.navLinkHover}`}
             >
@@ -374,6 +380,13 @@ export const Navbar = () => {
               className={`px-4 py-3 rounded-xl transition-all duration-150 text-sm ${styles.mobileDrawerHover}`}
             >
               Tarifs
+            </Link>
+            <Link
+              href="/docs"
+              onClick={() => setMobileMenuOpen(false)}
+              className={`px-4 py-3 rounded-xl transition-all duration-150 text-sm ${styles.mobileDrawerHover}`}
+            >
+              Documentation
             </Link>
             <Link
               href="#faq"

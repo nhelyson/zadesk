@@ -45,6 +45,7 @@ import {
   CompanyBrandPalette,
 } from '@/lib/brandTheme';
 import { Workspace } from '@/types/workspace';
+import { WebWidgetSettingsPanel } from '@/components/workspace/WebWidgetSettingsPanel';
 
 // Available business sectors
 const CATEGORIES = [
@@ -196,7 +197,7 @@ function generateOpeningHoursSummary(
   return parts.length > 0 ? parts.join(' · ') : 'Lundi - Vendredi : 08h00 - 18h00';
 }
 
-type SettingsTab = 'general' | 'branding' | 'canned' | 'hours' | 'danger';
+type SettingsTab = 'general' | 'branding' | 'widget' | 'canned' | 'hours' | 'danger';
 
 export default function SettingsPage() {
   const { currentWorkspace, userRole, setCurrentWorkspace } = useWorkspace();
@@ -304,7 +305,7 @@ export default function SettingsPage() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get('tab') as SettingsTab;
-      if (tabParam && ['general', 'branding', 'canned', 'hours', 'danger'].includes(tabParam)) {
+      if (tabParam && ['general', 'branding', 'widget', 'canned', 'hours', 'danger'].includes(tabParam)) {
         setActiveTab(tabParam);
       }
     }
@@ -580,6 +581,7 @@ export default function SettingsPage() {
         {[
           { id: 'general' as const, label: 'Général' },
           { id: 'branding' as const, label: 'Page publique' },
+          { id: 'widget' as const, label: 'Widget Web' },
           { id: 'canned' as const, label: `Réponses (${cannedResponses.length})` },
           { id: 'hours' as const, label: 'Horaires' },
           ...(userRole === 'OWNER'
@@ -611,6 +613,7 @@ export default function SettingsPage() {
           {[
             { id: 'general' as const, label: 'Général & Contacts' },
             { id: 'branding' as const, label: 'Page publique & Charte' },
+            { id: 'widget' as const, label: 'Widget Web' },
             { id: 'canned' as const, label: `Réponses rapides (${cannedResponses.length})` },
             { id: 'hours' as const, label: 'Horaires d’ouverture' },
             ...(userRole === 'OWNER'
@@ -640,6 +643,16 @@ export default function SettingsPage() {
         </aside>
 
         <div className="flex-1 min-w-0">
+
+      {/* ================= TAB: WIDGET WEB INTÉGRABLE ================= */}
+      {activeTab === 'widget' && currentWorkspace?.id && (
+        <WebWidgetSettingsPanel
+          workspaceId={currentWorkspace.id}
+          companyName={name || currentWorkspace.name}
+          slug={slug || currentWorkspace.slug}
+          canEdit={userRole === 'OWNER' || userRole === 'ADMIN'}
+        />
+      )}
 
       {/* ================= TAB 1: INFORMATIONS GÉNÉRALES ================= */}
       {activeTab === 'general' && (

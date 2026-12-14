@@ -26,6 +26,10 @@ import {
 } from "../services/workspaceService.js";
 import { sendSuccess, sendError } from "../utils/response.js";
 import {
+  getWorkspaceWidgetConfig,
+  updateWorkspaceWidgetConfig,
+} from "../services/widgetConfigService.js";
+import {
   getWorkspaceAiAutomationView,
   updateWorkspaceAiAutomationConfig,
 } from "../services/aiAutomationConfigService.js";
@@ -242,8 +246,30 @@ export async function getKnowledge(req, res, next) {
 export async function getAnalytics(req, res, next) {
   try {
     const { workspaceId } = req.params;
-    const analytics = await getWorkspaceAnalytics(workspaceId);
+    const rawDays = Number.parseInt(String(req.query?.days || "30"), 10);
+    const days = [7, 30, 90].includes(rawDays) ? rawDays : 30;
+    const analytics = await getWorkspaceAnalytics(workspaceId, { days });
     return sendSuccess(res, { analytics });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getWidgetConfig(req, res, next) {
+  try {
+    const { workspaceId } = req.params;
+    const data = await getWorkspaceWidgetConfig(workspaceId);
+    return sendSuccess(res, data);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateWidgetConfig(req, res, next) {
+  try {
+    const { workspaceId } = req.params;
+    const data = await updateWorkspaceWidgetConfig(workspaceId, req.body || {});
+    return sendSuccess(res, data, "Configuration du widget mise à jour.");
   } catch (error) {
     next(error);
   }

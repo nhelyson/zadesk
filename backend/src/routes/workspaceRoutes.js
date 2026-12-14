@@ -14,6 +14,8 @@ import {
   updateAiConfig,
   getKnowledge,
   getAnalytics,
+  getWidgetConfig,
+  updateWidgetConfig,
   createInvitation,
   getInvitation,
   acceptInvitation,
@@ -143,6 +145,8 @@ router.patch(
 router.get("/:workspaceId/knowledge", getKnowledge);
 router.use("/:workspaceId/knowledge", knowledgeRoutes);
 router.get("/:workspaceId/analytics", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getAnalytics);
+router.get("/:workspaceId/widget-config", requireWorkspaceRole(["OWNER", "ADMIN", "MANAGER"]), getWidgetConfig);
+router.patch("/:workspaceId/widget-config", requireWorkspaceRole(["OWNER", "ADMIN"]), updateWidgetConfig);
 
 // BullMQ Multi-tenant Queue Observability
 router.get("/:workspaceId/queues/metrics", requireWorkspaceRole(["OWNER", "ADMIN"]), async (req, res, next) => {

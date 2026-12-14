@@ -4,6 +4,7 @@ import {
   listPopularCompanies,
   listPublicCategories,
   getCompanyProfile,
+  getPublicWidgetConfig,
   sendPublicChatMessage,
   getPublicChatMessages,
   getPublicChatAttachment,
@@ -41,6 +42,7 @@ router.get("/companies/popular", listPopularCompanies);
 router.get("/companies/categories", listPublicCategories);
 router.get("/companies", listPublicCompanies);
 router.get("/companies/:slug", getCompanyProfile);
+router.get("/companies/:slug/widget-config", getPublicWidgetConfig);
 
 // Real-time Public Customer SAV Chat endpoints
 router.post("/companies/:slug/chat", sendPublicChatMessage);

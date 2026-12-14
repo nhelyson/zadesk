@@ -157,16 +157,22 @@ export const PWAProvider = ({ children }: { children: React.ReactNode }) => {
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
 
-      // If the app is already detected as installed, suppress prompt entirely
-      if (
-        localStorage.getItem("zadesk_pwa_installed") === "true" ||
+      // If the browser fires beforeinstallprompt, the app is NOT currently installed
+      // (e.g. user uninstalled it previously). Clear any stale localStorage flag unless in standalone mode.
+      const isRunningStandalone =
         window.matchMedia("(display-mode: standalone)").matches ||
-        (window.navigator as any).standalone === true
-      ) {
+        (window.navigator as any).standalone === true;
+
+      if (isRunningStandalone) {
         setIsInstalled(true);
         setIsInstallable(false);
         setDeferredPrompt(null);
         return;
+      }
+
+      if (localStorage.getItem("zadesk_pwa_installed") === "true") {
+        localStorage.removeItem("zadesk_pwa_installed");
+        setIsInstalled(false);
       }
 
       setDeferredPrompt(e as BeforeInstallPromptEvent);

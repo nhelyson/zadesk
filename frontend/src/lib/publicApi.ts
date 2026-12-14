@@ -127,6 +127,7 @@ export async function sendPublicChatMessage(
     customerName?: string;
     customerPhone?: string;
     customerEmail?: string;
+    channel?: "PORTAL" | "WEB_WIDGET";
     token?: string | null;
   }
 ): Promise<{ success: boolean; status?: number; conversationId?: string; sessionToken?: string; customerName?: string; message?: any; error?: string }> {
@@ -146,6 +147,7 @@ export async function sendPublicChatMessage(
         customerName: data.customerName,
         customerPhone: data.customerPhone,
         customerEmail: data.customerEmail,
+        channel: data.channel,
       }),
     });
     const json = await res.json();
@@ -153,6 +155,55 @@ export async function sendPublicChatMessage(
   } catch (err: any) {
     console.error(`Failed to send public chat message to ${slug}:`, err);
     return { success: false, error: err.message };
+  }
+}
+
+export interface PublicWidgetConfigPayload {
+  company: {
+    name: string;
+    slug: string;
+    category?: string | null;
+    logoUrl?: string | null;
+    brandColor?: string | null;
+    description?: string | null;
+    establishments?: Array<{
+      id: string;
+      name: string;
+      address?: string | null;
+      city?: string | null;
+      phone?: string | null;
+      openingHours?: string | null;
+      type?: string | null;
+    }>;
+  };
+  widget: {
+    enabled: boolean;
+    position: "right" | "left";
+    accentColor: string;
+    welcomeMessage: string;
+    launcherLabel: string;
+    showBranding: boolean;
+  };
+  originAllowed: boolean;
+}
+
+export async function fetchPublicWidgetConfig(
+  slug: string,
+  hostOrigin?: string
+): Promise<{ success: boolean; data?: PublicWidgetConfigPayload; error?: string }> {
+  try {
+    const qs = hostOrigin ? `?hostOrigin=${encodeURIComponent(hostOrigin)}` : "";
+    const res = await fetch(
+      `${API_BASE}/companies/${encodeURIComponent(slug)}/widget-config${qs}`,
+      { cache: "no-store" }
+    );
+    const json = await res.json();
+    if (!res.ok || !json?.success) {
+      return { success: false, error: json?.message || "Widget indisponible." };
+    }
+    return { success: true, data: json.data || json };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Erreur réseau." };
   }
 }
 

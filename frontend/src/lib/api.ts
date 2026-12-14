@@ -409,9 +409,32 @@ export const workspaceApi = {
     });
   },
 
-  getAnalytics: async (workspaceId: string) => {
-    const res = await apiRequest(`/workspaces/${workspaceId}/analytics`);
+  getAnalytics: async (workspaceId: string, days: 7 | 30 | 90 = 30) => {
+    const res = await apiRequest(`/workspaces/${workspaceId}/analytics?days=${days}`);
     return res.analytics;
+  },
+
+  getWidgetConfig: async (workspaceId: string) => {
+    return apiRequest(`/workspaces/${workspaceId}/widget-config`);
+  },
+
+  updateWidgetConfig: async (
+    workspaceId: string,
+    data: {
+      enabled?: boolean;
+      position?: 'right' | 'left';
+      accentColor?: string;
+      welcomeMessage?: string;
+      launcherLabel?: string;
+      allowedDomains?: string[];
+      allowLocalhost?: boolean;
+      showBranding?: boolean;
+    }
+  ) => {
+    return apiRequest(`/workspaces/${workspaceId}/widget-config`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
   },
 };
 

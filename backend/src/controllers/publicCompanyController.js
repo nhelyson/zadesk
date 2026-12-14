@@ -29,6 +29,10 @@ import {
   dispatchTicketCustomerEmailJob,
 } from "../jobs/notificationJobs.js";
 import { invalidateWorkspaceDataCache } from "../services/workspaceService.js";
+import {
+  normalizeWidgetConfig,
+  isOriginAllowedByWidget,
+} from "../services/widgetConfigService.js";
 import { assignConversation, runWithWorkspaceAssignmentLock } from "../services/assignmentEngine.js";
 import {
   recordWorkspaceActivitySafe,
@@ -137,11 +141,83 @@ export async function getCompanyProfile(req, res, next) {
  * POST /api/public/companies/:slug/chat
  * Body: { message, conversationId, customerName, customerPhone, customerEmail }
  */
+export async function getPublicWidgetConfig(req, res, next) {
+  try {
+    const { slug } = req.params;
+    const workspace = await prisma.workspace.findFirst({
+      where: {
+        slug: String(slug || "").trim(),
+        isPublic: true,
+      },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        category: true,
+        logoUrl: true,
+        brandColor: true,
+        brandPalette: true,
+        description: true,
+        establishments: {
+          where: { isActive: true },
+          select: {
+            id: true,
+            name: true,
+            address: true,
+            city: true,
+            phone: true,
+            openingHours: true,
+            type: true,
+          },
+          orderBy: { createdAt: "asc" },
+          take: 12,
+        },
+      },
+    });
+
+    if (!workspace) {
+      return sendError(res, "Entreprise introuvable ou widget indisponible.", 404);
+    }
+
+    const widget = normalizeWidgetConfig(workspace);
+    const originHeader =
+      req.query?.hostOrigin || req.headers.origin || req.headers.referer || "";
+    const originAllowed = isOriginAllowedByWidget(widget, String(originHeader));
+
+    return sendSuccess(res, {
+      company: {
+        name: workspace.name,
+        slug: workspace.slug,
+        category: workspace.category,
+        logoUrl: workspace.logoUrl,
+        brandColor: workspace.brandColor,
+        description: workspace.description,
+        establishments: workspace.establishments || [],
+      },
+      widget: {
+        enabled: widget.enabled,
+        position: widget.position,
+        accentColor: widget.accentColor,
+        welcomeMessage: widget.welcomeMessage,
+        launcherLabel: widget.launcherLabel,
+        showBranding: widget.showBranding,
+      },
+      originAllowed,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function sendPublicChatMessage(req, res, next) {
   try {
     const { slug } = req.params;
-    const { message, attachments, replyTo, conversationId, customerName, customerPhone, customerEmail } = req.body;
+    const { message, attachments, replyTo, conversationId, customerName, customerPhone, customerEmail, channel } = req.body;
     const clientToken = req.headers["x-conversation-token"];
+    const resolvedChannel =
+      typeof channel === "string" && channel.toUpperCase() === "WEB_WIDGET"
+        ? "WEB_WIDGET"
+        : "PORTAL";
 
     const cleanMessage = typeof message === "string" ? message.trim() : "";
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
@@ -160,11 +236,24 @@ export async function sendPublicChatMessage(req, res, next) {
         name: true,
         slug: true,
         category: true,
+        brandColor: true,
+        brandPalette: true,
       },
     });
 
     if (!workspace) {
       return sendError(res, "Entreprise introuvable ou service SAV non disponible.", 404);
+    }
+
+    if (resolvedChannel === "WEB_WIDGET") {
+      const widgetCfg = normalizeWidgetConfig(workspace);
+      if (!widgetCfg.enabled) {
+        return sendError(res, "Le widget web n'est pas activé pour cette entreprise.", 403);
+      }
+      const originHeader = req.headers.origin || req.headers.referer || "";
+      if (!isOriginAllowedByWidget(widgetCfg, String(originHeader))) {
+        return sendError(res, "Ce domaine n'est pas autorisé à utiliser ce widget.", 403);
+      }
     }
 
     let conversation = null;
@@ -208,7 +297,7 @@ export async function sendPublicChatMessage(req, res, next) {
             customerPhone: customerPhone?.trim() || null,
             customerEmail: customerEmail?.trim() || null,
             category: workspace.category || "Assistance SAV",
-            channel: "PORTAL",
+            channel: resolvedChannel,
             status: "ACTIVE",
             assignedAgentId: null,
             publicTokenHash: tokenHash,
@@ -226,12 +315,12 @@ export async function sendPublicChatMessage(req, res, next) {
           entityId: created.id,
           severity: "INFO",
           retentionClass: "OPERATIONAL",
-          source: "PUBLIC_PORTAL",
-          newValue: { status: "ACTIVE", channel: "PORTAL" },
+          source: resolvedChannel === "WEB_WIDGET" ? "WEB_WIDGET" : "PUBLIC_PORTAL",
+          newValue: { status: "ACTIVE", channel: resolvedChannel },
           details: {
             customerName: created.customerName,
             category: created.category,
-            channel: "PORTAL",
+            channel: resolvedChannel,
             firstLineAi: isControlledAutomation,
           },
           triggerRelay: false,

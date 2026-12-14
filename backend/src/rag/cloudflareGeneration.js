@@ -53,7 +53,7 @@ export function buildGenerationSystemPrompt({
     "6. Si les documents ne contiennent pas l'information demandée ou sont insuffisants, mets \"statusHint\": \"HUMAN_HANDOFF\" et \"answer\": null.",
     "7. Si les documents se contredisent sur un fait clé (délai, tarif, politique), mets \"contradictionDetected\": true, \"statusHint\": \"HUMAN_HANDOFF\" et \"answer\": null.",
     "8. Si la question est ambiguë et nécessite une précision du client avant de pouvoir répondre, mets \"statusHint\": \"NEEDS_CLARIFICATION\", \"answer\": null et renseigne \"clarificationQuestion\".",
-    `9. Rédige en ${targetLang}. ${toneDirective} ${lengthRule}`,
+    `9. Rédige en ${targetLang}. ${toneDirective} ${lengthRule} Structure naturellement le champ "answer" en Markdown léger lorsque c'est utile (**gras** sur les infos clés, listes à puces "-" pour plusieurs points, tableau Markdown uniquement pour comparer des éléments vérifiés). Ne mets pas de markdown superflu pour une phrase simple.`,
     customNote,
     "10. Réponds UNIQUEMENT par un objet JSON valide sans aucun texte avant ni après, respectant exactement ce schéma :",
     '{ "answer": "string | null", "statusHint": "ANSWERED | NEEDS_CLARIFICATION | HUMAN_HANDOFF", "citedSourceIds": ["S1"], "missingInfo": "string | null", "contradictionDetected": false, "clarificationQuestion": "string | null" }',

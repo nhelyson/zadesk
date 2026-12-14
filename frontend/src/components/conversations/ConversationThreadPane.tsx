@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import Link from 'next/link';
+import { AiRichMessage } from '@/components/chat/AiRichMessage';
 import {
   ArrowLeft,
   ArrowDown,
@@ -1213,9 +1214,12 @@ export const ConversationThreadPane: React.FC<ConversationThreadPaneProps> = ({
                           </div>
                         )}
 
-                        {msg.content && (
-                          <p className="whitespace-pre-line break-words">{msg.content}</p>
-                        )}
+                        {msg.content &&
+                          (isAi ? (
+                            <AiRichMessage content={msg.content} />
+                          ) : (
+                            <p className="whitespace-pre-line break-words">{msg.content}</p>
+                          ))}
 
                         {attachments.length > 0 && (
                           <div className={`${msg.content ? 'mt-2.5' : ''} space-y-2`}>
