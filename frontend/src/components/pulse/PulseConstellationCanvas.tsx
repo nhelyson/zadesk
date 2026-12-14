@@ -107,7 +107,19 @@ export interface PulseConstellationCanvasProps {
   onResetFilters?: () => void;
 }
 
-type ZoomTier = 'far' | 'medium' | 'close';
+type ZoomTier = 'macro' | 'far' | 'medium' | 'close';
+
+interface PulseClusterNode {
+  id: 'cluster-active' | 'cluster-secondary' | 'cluster-dormant';
+  zone: 'active' | 'secondary';
+  kind: 'overflow' | 'dormant';
+  label: string;
+  x: number;
+  y: number;
+  convCount: number;
+  ticketCount: number;
+  totalCount: number;
+}
 
 interface DraggingNodeState {
   conversationId: string;
@@ -121,10 +133,16 @@ interface DraggingNodeState {
   hoverTargetId: string | 'UNASSIGN' | null;
 }
 
-const MIN_ZOOM = 0.45;
+const MIN_ZOOM = 0.36;
 const MAX_ZOOM = 1.65;
+const DORMANT_AGE_MS = 24 * 60 * 60 * 1000;
+const DORMANT_VOLUME_TRIGGER = 16;
+const CLUSTER_LIMIT_ACTIVE = 10;
+const CLUSTER_LIMIT_SECONDARY = 8;
+const VIEWPORT_CULL_MARGIN = 360;
 
 function getZoomTier(zoom: number): ZoomTier {
+  if (zoom < 0.54) return 'macro';
   if (zoom < 0.72) return 'far';
   if (zoom < 1.12) return 'medium';
   return 'close';
@@ -243,6 +261,7 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
   const [activityFilter, setActivityFilter] = useState<'ALL' | 'RECENT'>('ALL');
   const [selectedAgentFilterId, setSelectedAgentFilterId] = useState<string>('ALL');
   const [showCompleted, setShowCompleted] = useState<boolean>(false);
+  const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
   const [filtersExpanded, setFiltersExpanded] = useState<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [mobileListMode, setMobileListMode] = useState(false);
@@ -287,6 +306,7 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
     setActivityFilter('ALL');
     setSelectedAgentFilterId('ALL');
     setShowCompleted(false);
+    setExpandedClusters({});
     setFiltersExpanded(false);
     setHoveredAgentId(null);
     setHoveredTicketId(null);
@@ -546,6 +566,223 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
     [fullLayout.ticketNodes, visibleTicketIds]
   );
 
+  // Clustering haut-volume + mise en veille (>24h) des conversations calmes
+  // Les priorités, les recherches actives et l'élément sélectionné restent toujours visibles individuellement.
+  const {
+    clusteredNodes,
+    clusteredTicketNodes,
+    clusterBubbles,
+    clusteredNodeIdSet,
+    clusteredTicketIdSet,
+    dormantCount,
+  } = useMemo(() => {
+    const isSearching = Boolean(searchTerm.trim());
+    const totalVisible = visibleNodes.length + visibleTicketNodes.length;
+    const enableDormantGrouping =
+      !isSearching &&
+      !expandedClusters['cluster-dormant'] &&
+      totalVisible >= DORMANT_VOLUME_TRIGGER &&
+      activityFilter !== 'RECENT';
+
+    const dormantConvs: SpatialConversationNode[] = [];
+    const activePoolConvs: SpatialConversationNode[] = [];
+
+    for (const node of visibleNodes) {
+      const lastTs = getConversationLastTimestamp(node.conversation);
+      const isDormantCandidate =
+        enableDormantGrouping &&
+        !node.isPriority &&
+        !node.isResolved &&
+        node.unreadCount === 0 &&
+        !node.isTyping &&
+        node.id !== activeConversationId &&
+        (!dragState || dragState.conversationId !== node.id) &&
+        lastTs > 0 &&
+        nowTick - lastTs > DORMANT_AGE_MS;
+
+      if (isDormantCandidate) {
+        dormantConvs.push(node);
+      } else {
+        activePoolConvs.push(node);
+      }
+    }
+
+    const clusters: PulseClusterNode[] = [];
+    if (dormantConvs.length > 0) {
+      const secondaryZone = fullLayout.zones.find((z) => z.id === 'secondary');
+      const avgX =
+        dormantConvs.reduce((acc, n) => acc + n.x, 0) / dormantConvs.length;
+      const avgY =
+        dormantConvs.reduce((acc, n) => acc + n.y, 0) / dormantConvs.length;
+      clusters.push({
+        id: 'cluster-dormant',
+        zone: 'secondary',
+        kind: 'dormant',
+        label: 'En veille (>24h)',
+        x: secondaryZone ? secondaryZone.cx + secondaryZone.rx * 0.45 : avgX,
+        y: secondaryZone ? secondaryZone.cy + secondaryZone.ry * 0.45 : avgY,
+        convCount: dormantConvs.length,
+        ticketCount: 0,
+        totalCount: dormantConvs.length,
+      });
+    }
+
+    const keptConvs: SpatialConversationNode[] = [];
+    const keptTickets: SpatialTicketNode[] = [];
+
+    const applyZoneClustering = (
+      zoneId: 'priority' | 'active' | 'secondary',
+      limit: number
+    ) => {
+      const zConvs = activePoolConvs.filter((n) => n.zone === zoneId);
+      const zTickets = visibleTicketNodes.filter((t) => t.zone === zoneId);
+      const clusterKey =
+        zoneId === 'active' ? 'cluster-active' : 'cluster-secondary';
+
+      if (
+        zoneId === 'priority' ||
+        isSearching ||
+        expandedClusters[clusterKey] ||
+        zConvs.length + zTickets.length <= limit
+      ) {
+        keptConvs.push(...zConvs);
+        keptTickets.push(...zTickets);
+        return;
+      }
+
+      // Trier par fraîcheur / importance pour garder les plus vivants visibles
+      const sortedConvs = [...zConvs].sort((a, b) => {
+        const aPinned =
+          a.id === activeConversationId || a.isTyping || a.unreadCount > 0 ? 1 : 0;
+        const bPinned =
+          b.id === activeConversationId || b.isTyping || b.unreadCount > 0 ? 1 : 0;
+        if (aPinned !== bPinned) return bPinned - aPinned;
+        return (
+          getConversationLastTimestamp(b.conversation) -
+          getConversationLastTimestamp(a.conversation)
+        );
+      });
+      const sortedTickets = [...zTickets].sort((a, b) => {
+        const aPinned = a.id === activeTicketId || a.isUrgent || a.isOverdue ? 1 : 0;
+        const bPinned = b.id === activeTicketId || b.isUrgent || b.isOverdue ? 1 : 0;
+        if (aPinned !== bPinned) return bPinned - aPinned;
+        return b.waitMinutes - a.waitMinutes;
+      });
+
+      // Allouer le quota de façon équilibrée entre conversations et tickets
+      const ticketQuota = Math.min(
+        sortedTickets.length,
+        Math.max(2, Math.floor(limit * 0.35))
+      );
+      const convQuota = Math.max(0, limit - ticketQuota);
+      const finalConvs = sortedConvs.slice(0, convQuota);
+      const overflowConvs = sortedConvs.slice(convQuota);
+      const remainingQuota = Math.max(0, limit - finalConvs.length);
+      const finalTickets = sortedTickets.slice(0, remainingQuota);
+      const overflowTickets = sortedTickets.slice(remainingQuota);
+
+      keptConvs.push(...finalConvs);
+      keptTickets.push(...finalTickets);
+
+      const overflowAll = [...overflowConvs, ...overflowTickets];
+      if (overflowAll.length > 0) {
+        const cx =
+          overflowAll.reduce((acc, item) => acc + item.x, 0) / overflowAll.length;
+        const cy =
+          overflowAll.reduce((acc, item) => acc + item.y, 0) / overflowAll.length;
+        clusters.push({
+          id: clusterKey,
+          zone: zoneId,
+          kind: 'overflow',
+          label: zoneId === 'active' ? 'autres en cours' : 'autres dossiers',
+          x: cx,
+          y: cy,
+          convCount: overflowConvs.length,
+          ticketCount: overflowTickets.length,
+          totalCount: overflowAll.length,
+        });
+      }
+    };
+
+    applyZoneClustering('priority', Infinity);
+    applyZoneClustering('active', CLUSTER_LIMIT_ACTIVE);
+    applyZoneClustering('secondary', CLUSTER_LIMIT_SECONDARY);
+
+    return {
+      clusteredNodes: keptConvs,
+      clusteredTicketNodes: keptTickets,
+      clusterBubbles: clusters,
+      clusteredNodeIdSet: new Set(keptConvs.map((n) => n.id)),
+      clusteredTicketIdSet: new Set(keptTickets.map((t) => t.id)),
+      dormantCount: dormantConvs.length,
+    };
+  }, [
+    visibleNodes,
+    visibleTicketNodes,
+    searchTerm,
+    expandedClusters,
+    activityFilter,
+    activeConversationId,
+    activeTicketId,
+    dragState,
+    nowTick,
+    fullLayout.zones,
+  ]);
+
+  // Viewport Culling : ne monter dans le DOM que les nœuds & arêtes dans la fenêtre visible (+ marge)
+  const worldBounds = useMemo(() => {
+    const safeZoom = Math.max(MIN_ZOOM, zoom);
+    return {
+      minX: -pan.x / safeZoom - VIEWPORT_CULL_MARGIN,
+      maxX: (viewportSize.w - pan.x) / safeZoom + VIEWPORT_CULL_MARGIN,
+      minY: -pan.y / safeZoom - VIEWPORT_CULL_MARGIN,
+      maxY: (viewportSize.h - pan.y) / safeZoom + VIEWPORT_CULL_MARGIN,
+    };
+  }, [pan.x, pan.y, zoom, viewportSize.w, viewportSize.h]);
+
+  const culledNodes = useMemo(
+    () =>
+      clusteredNodes.filter((n) => {
+        if (
+          n.id === activeConversationId ||
+          n.id === hoveredNodeId ||
+          (dragState && dragState.conversationId === n.id)
+        ) {
+          return true;
+        }
+        return (
+          n.x >= worldBounds.minX &&
+          n.x <= worldBounds.maxX &&
+          n.y >= worldBounds.minY &&
+          n.y <= worldBounds.maxY
+        );
+      }),
+    [clusteredNodes, worldBounds, activeConversationId, hoveredNodeId, dragState]
+  );
+
+  const culledTicketNodes = useMemo(
+    () =>
+      clusteredTicketNodes.filter((t) => {
+        if (t.id === activeTicketId || t.id === hoveredTicketId) return true;
+        return (
+          t.x >= worldBounds.minX &&
+          t.x <= worldBounds.maxX &&
+          t.y >= worldBounds.minY &&
+          t.y <= worldBounds.maxY
+        );
+      }),
+    [clusteredTicketNodes, worldBounds, activeTicketId, hoveredTicketId]
+  );
+
+  const culledNodeIdSet = useMemo(
+    () => new Set(culledNodes.map((n) => n.id)),
+    [culledNodes]
+  );
+  const culledTicketIdSet = useMemo(
+    () => new Set(culledTicketNodes.map((t) => t.id)),
+    [culledTicketNodes]
+  );
+
   const visibleEdges = useMemo(
     () =>
       fullLayout.edges.filter((e) => {
@@ -553,16 +790,31 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
           return Boolean(
             e.conversationId &&
               e.ticketId &&
-              visibleNodeIds.has(e.conversationId) &&
-              visibleTicketIds.has(e.ticketId)
+              clusteredNodeIdSet.has(e.conversationId) &&
+              clusteredTicketIdSet.has(e.ticketId) &&
+              (culledNodeIdSet.has(e.conversationId) || culledTicketIdSet.has(e.ticketId))
           );
         }
         if (e.kind === 'ticket-primary' || e.kind === 'ticket-shared') {
-          return Boolean(e.ticketId && visibleTicketIds.has(e.ticketId));
+          return Boolean(
+            e.ticketId &&
+              clusteredTicketIdSet.has(e.ticketId) &&
+              culledTicketIdSet.has(e.ticketId)
+          );
         }
-        return Boolean(e.conversationId && visibleNodeIds.has(e.conversationId));
+        return Boolean(
+          e.conversationId &&
+            clusteredNodeIdSet.has(e.conversationId) &&
+            culledNodeIdSet.has(e.conversationId)
+        );
       }),
-    [fullLayout.edges, visibleNodeIds, visibleTicketIds]
+    [
+      fullLayout.edges,
+      clusteredNodeIdSet,
+      clusteredTicketIdSet,
+      culledNodeIdSet,
+      culledTicketIdSet,
+    ]
   );
 
   // Camera auto-fit helper (includes conversations, tickets, Personal Hub or Team Anchors)
@@ -898,9 +1150,12 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
     setActivityFilter('ALL');
     setSelectedAgentFilterId('ALL');
     setShowCompleted(false);
+    setExpandedClusters({});
     onConvScopeChange?.('default');
     onResetFilters?.();
   };
+
+  const hasExpandedClusters = Object.values(expandedClusters).some(Boolean);
 
   const zoomTier = getZoomTier(zoom);
   const focusedAgentId =
@@ -1794,8 +2049,8 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
                   );
                 })}
 
-              {/* Couche Nœuds de Conversations Vivants (Zoom sémantique 3 niveaux) */}
-              {visibleNodes.map((node) => {
+              {/* Couche Nœuds de Conversations Vivants (Zoom sémantique 4 niveaux + Viewport Culling) */}
+              {culledNodes.map((node) => {
                 const isSelected = node.id === activeConversationId && isDrawerOpen;
                 const isHovered = node.id === hoveredNodeId;
                 const isBeingDragged = dragState?.committed && dragState.conversationId === node.id;
@@ -1913,8 +2168,26 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
                       />
                     )}
 
-                    {/* VUE ÉLOIGNÉE */}
-                    {zoomTier === 'far' ? (
+                    {/* VUE MACRO CONSTELLATION (fort volume / dézoom large) : point lumineux */}
+                    {zoomTier === 'macro' ? (
+                      <div
+                        title={`${node.conversation.customerName} · ${footerStatusLabel || 'En cours'}${node.unreadCount > 0 ? ` (${node.unreadCount} non lu${node.unreadCount > 1 ? 's' : ''})` : ''}`}
+                        className={`relative flex items-center justify-center rounded-full transition-transform hover:scale-125 ${
+                          node.isPriority || node.unreadCount > 0
+                            ? 'w-5 h-5 bg-[#0D1B3D] ring-4 ring-[#0D1B3D]/18 shadow-sm'
+                            : node.isWaitingCustomer
+                            ? 'w-3.5 h-3.5 bg-amber-500 ring-2 ring-amber-500/20'
+                            : node.isResolved
+                            ? 'w-3 h-3 bg-[#9CA3AF]'
+                            : 'w-4 h-4 bg-[#3B4D7A] ring-2 ring-[#3B4D7A]/15'
+                        } ${isSelected ? 'ring-4 ring-[#0D1B3D]/40 scale-125' : ''}`}
+                      >
+                        {node.unreadCount > 0 && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        )}
+                      </div>
+                    ) : zoomTier === 'far' ? (
+                      /* VUE ÉLOIGNÉE */
                       <div
                         className={`relative flex items-center gap-2 px-2.5 h-10 rounded-full border transition-colors ${surfaceClass}`}
                       >
@@ -2096,8 +2369,8 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
                 );
               })}
 
-              {/* Couche Nœuds de Tickets (Dossiers opérationnels distincts, Zoom sémantique 3 niveaux) */}
-              {visibleTicketNodes.map((tNode) => {
+              {/* Couche Nœuds de Tickets (Dossiers opérationnels distincts, Zoom sémantique 4 niveaux + Viewport Culling) */}
+              {culledTicketNodes.map((tNode) => {
                 const isSelected = tNode.id === activeTicketId;
                 const isHovered = tNode.id === hoveredTicketId;
                 const hasRipple = Boolean(rippleByTicketId[tNode.id]);
@@ -2188,8 +2461,22 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
                       />
                     )}
 
-                    {/* VUE ÉLOIGNÉE : Dossier rectangulaire distinct des bulles rondes de conversation */}
-                    {zoomTier === 'far' ? (
+                    {/* VUE MACRO CONSTELLATION : losange dossier coloré par priorité */}
+                    {zoomTier === 'macro' ? (
+                      <div
+                        title={`Ticket ${tNode.ticket.reference} — ${tNode.ticket.title} (${statusLabel})`}
+                        className={`relative w-4 h-4 rounded-[3px] rotate-45 border border-white shadow-sm transition-transform hover:scale-125 ${
+                          tNode.isUrgent || tNode.isOverdue
+                            ? 'bg-rose-600 ring-4 ring-rose-600/20'
+                            : tNode.ticket.priority === 'HIGH'
+                            ? 'bg-amber-500 ring-2 ring-amber-500/20'
+                            : tNode.isResolved
+                            ? 'bg-slate-400'
+                            : 'bg-[#0D1B3D] ring-2 ring-[#0D1B3D]/15'
+                        } ${isSelected ? 'ring-4 ring-[#0D1B3D]/40 scale-125' : ''}`}
+                      />
+                    ) : zoomTier === 'far' ? (
+                      /* VUE ÉLOIGNÉE : Dossier rectangulaire distinct des bulles rondes de conversation */
                       <div
                         className={`relative flex items-center gap-1.5 px-2.5 h-9 rounded-md border ${prio.rail} transition-colors ${cardSurface}`}
                       >
@@ -2337,6 +2624,41 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
                   </div>
                 );
               })}
+
+              {/* Couche Grappes / Piles cliquables (Clustering haut-volume & En veille >24h) */}
+              {clusterBubbles.map((cluster) => (
+                <button
+                  key={cluster.id}
+                  type="button"
+                  data-pulse-interactive="true"
+                  data-pulse-cluster={cluster.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedClusters((prev) => ({ ...prev, [cluster.id]: true }));
+                  }}
+                  style={{
+                    transform: `translate3d(${cluster.x}px, ${cluster.y}px, 0) translate(-50%, -50%)`,
+                  }}
+                  title={`Cliquer pour déplier ${cluster.totalCount} éléments (${cluster.label})`}
+                  className={`absolute top-0 left-0 z-15 inline-flex items-center gap-2 px-3.5 py-2 rounded-full border backdrop-blur-md shadow-[0_6px_22px_rgba(13,27,61,0.10)] cursor-pointer transition-all hover:scale-[1.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D1B3D] ${
+                    cluster.kind === 'dormant'
+                      ? 'bg-[#FAFAF8]/95 border-[#D8D6CE] text-[#4B5563] hover:border-[#0D1B3D] hover:text-[#0D1B3D]'
+                      : 'bg-[#0D1B3D] border-[#0D1B3D] text-white hover:bg-[#162854]'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 shrink-0 opacity-90" />
+                  <span className="text-[12px] font-semibold tabular-nums whitespace-nowrap">
+                    {cluster.kind === 'dormant'
+                      ? `En veille (${cluster.totalCount})`
+                      : `+${cluster.totalCount} ${cluster.label}`}
+                  </span>
+                  {cluster.kind === 'overflow' && cluster.ticketCount > 0 && cluster.convCount > 0 && (
+                    <span className="text-[10.5px] opacity-75 tabular-nums whitespace-nowrap">
+                      · {cluster.convCount}c / {cluster.ticketCount}t
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
           )}
 
@@ -2409,6 +2731,18 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
                 <span className="hidden sm:inline">Urgences</span>
               </button>
             )}
+            {hasExpandedClusters && (
+              <button
+                type="button"
+                onClick={() => setExpandedClusters({})}
+                title="Regrouper les grappes dépliées"
+                aria-label="Regrouper les grappes"
+                className="h-7 px-2 rounded-lg text-[11.5px] font-medium text-[#0D1B3D] bg-[#EDF0F7] hover:bg-[#DFE5F2] inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Regrouper</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -2471,6 +2805,21 @@ export const PulseConstellationCanvas: React.FC<PulseConstellationCanvasProps> =
             <span>
               {zoneCounts.priority} prioritaire{zoneCounts.priority > 1 ? 's' : ''}
             </span>
+            {dormantCount > 0 && (
+              <>
+                <span className="text-[#D1D1CA]">·</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedClusters((prev) => ({ ...prev, 'cluster-dormant': true }))
+                  }
+                  className="text-[#6B7280] hover:text-[#0D1B3D] underline-offset-2 hover:underline cursor-pointer"
+                  title="Afficher les conversations en veille (>24h)"
+                >
+                  {dormantCount} en veille
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
